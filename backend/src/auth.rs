@@ -304,7 +304,7 @@ pub async fn logout(State(app): State<App>, headers: HeaderMap) -> AppResult<Res
 pub async fn me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     let (email, notify): (Option<String>, bool) = sqlx::query_as("SELECT email, notify_email FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
     Ok(Json(json!({ "username": u.username, "is_admin": u.is_admin, "totp": u.totp_on, "email": email, "notify_email": notify,
-                    "office": app.office.is_some(), "mail": app.mailer.is_some() })))
+                    "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": app.mailer.is_some() })))
 }
 
 async fn confirm_password(app: &App, user: &User, password: String) -> AppResult<()> {

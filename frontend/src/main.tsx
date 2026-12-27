@@ -6,6 +6,7 @@ import { Editor } from './Editor'
 import { Inbox, type Notifications } from './Inbox'
 import { SignIn } from './Auth'
 import { Files } from './Files'
+import { Photos, Search } from './Find'
 import './index.css'
 import { Items } from './Lists'
 import { Public } from './Public'
@@ -40,6 +41,7 @@ function App() {
     try {
       const me = await api<Me>('/me')
       features.office = me.office
+      features.videoConvert = me.video_convert
       setMe(me)
       setState('in')
     } catch {
@@ -79,19 +81,37 @@ function App() {
   )
   return (
     <div className="mx-auto flex h-dvh max-w-5xl flex-col gap-3 p-3">
-      <header className="flex items-center gap-1 overflow-x-auto">
+      <header className="flex flex-wrap items-center gap-1">
+        <nav className="flex w-full items-center gap-1 overflow-x-auto md:w-auto">
         <span className="mr-2 hidden text-lg font-semibold sm:inline">Cloudy</span>
         {tab('files', 'Files')}
+        {tab('photos', 'Photos')}
         {tab('shared', 'Shared', ['s'])}
         {tab('favourites', 'Favourites', ['tag'])}
         {tab('trash', 'Trash')}
         {tab('inbox', unread ? `Inbox (${unread})` : 'Inbox')}
         {tab('account', 'Account')}
-        <button className="btn ml-auto whitespace-nowrap" onClick={() => api('/logout', {}).then(refresh)}>
+        </nav>
+        <form
+          className="ml-auto flex-1 md:flex-none"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const q = new FormData(e.currentTarget).get('q')?.toString().trim()
+            if (q) location.hash = `#/search/${encodeURIComponent(q)}`
+          }}
+        >
+          <input className="field !py-1 !text-sm md:!w-40 lg:!w-56" type="search" name="q" placeholder="Search" aria-label="Search names and contents" />
+        </form>
+        <button className="btn whitespace-nowrap" onClick={() => api('/logout', {}).then(refresh)}>
           Sign out
         </button>
       </header>
-      {page === 'inbox' ? (
+      {page === 'photos' ? (
+        <Photos />
+      ) : page === 'search' ? (
+        <Search text={rest.join('/')} />
+      ) : page === 'inbox' ? (
         <Inbox onRead={read} />
       ) : page === 'trash' ? (
         <Trash />

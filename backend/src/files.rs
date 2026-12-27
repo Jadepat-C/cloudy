@@ -73,11 +73,13 @@ pub async fn list(State(app): State<App>, Auth(u): Auth, Query(q): Query<At>, he
         .bind(&ids)
         .fetch_all(&app.db)
         .await?;
+    let thumbs = crate::index::with_thumbnail(&app, &ids).await?;
     let entries: Vec<Value> = nodes
         .iter()
         .map(|n| {
             let mut v = view(&at, n);
             v["favourite"] = favourites.contains(&n.id).into();
+            v["thumb"] = thumbs.contains(&n.id).into();
             v["tags"] = tags.iter().filter(|t| t.0 == n.id).map(|t| Value::from(t.1.clone())).collect();
             v
         })

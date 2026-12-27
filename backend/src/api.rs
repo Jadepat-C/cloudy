@@ -25,7 +25,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::{activity, auth, dav, error::AppResult, files, inbox, office, public, share, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter};
+use crate::{activity, auth, dav, error::AppResult, files, index, inbox, office, public, share, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter};
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Config {
@@ -76,9 +76,33 @@ pub struct Config {
     pub smtp_url: Option<String>,
     #[arg(long, env = "SMTP_FROM", default_value = "Cloudy <cloudy@localhost>")]
     pub smtp_from: String,
+    /// The `cloudy worker` that makes thumbnails and searchable text; unset = search by name only, no thumbnails.
+    #[arg(long, env = "WORKER_URL")]
+    pub worker_url: Option<String>,
+    /// Where the worker reaches this server.
+    #[arg(long, env = "WORKER_CLOUDY_URL", default_value = "http://app:8090")]
+    pub worker_cloudy_url: String,
+    /// Where thumbnails are kept; default DATA_DIR/cache.
+    #[arg(long, env = "CACHE_DIR")]
+    pub cache: Option<PathBuf>,
+    /// Let people convert videos their browser can't play. Takes a lot of processor time.
+    #[arg(long, env = "VIDEO_CONVERT", default_value_t = false, action = clap::ArgAction::Set)]
+    pub video_convert: bool,
+    /// Languages for reading text in scans and photos, as tesseract names them.
+    #[arg(long, env = "OCR_LANGUAGES", default_value = "eng+tha")]
+    pub ocr_languages: String,
+    /// Seconds a file must have been left alone before it is read.
+    #[arg(long, env = "INDEX_QUIET", default_value_t = 60)]
+    pub index_quiet: u64,
+    /// Seconds between looks for new files when there is nothing to do.
+    #[arg(long, env = "INDEX_EVERY", default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
+    pub index_every: u64,
 }
 
 impl Config {
+    pub fn cache_dir(&self) -> PathBuf {
+        self.cache.clone().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| self.data_dir.join("cache"))
+    }
     pub fn origins(&self) -> Vec<String> {
         self.public_origin.split(',').map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).collect()
     }
@@ -97,6 +121,8 @@ pub struct App {
     busy_uploads: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) office: Option<Arc<office::Office>>,
     pub(crate) mailer: Option<Arc<inbox::Mailer>>,
+    pub(crate) offered: Arc<index::Offered>,
+    pub(crate) converting: Arc<index::Converting>,
 }
 
 /// Releases an upload when dropped.
@@ -247,6 +273,9 @@ async fn housekeeping(app: App) {
         if let Err(e) = clean_uploads(&app).await {
             tracing::error!(error = %e, "removing stale uploads failed");
         }
+        if let Err(e) = index::clean_cache(&app).await {
+            tracing::error!(error = %e, "removing old thumbnails failed");
+        }
         if let Err(e) = office::forget_old(&app.db).await {
             tracing::error!(error = %e, "removing old editing sessions failed");
         }
@@ -275,7 +304,7 @@ async fn clean_uploads(app: &App) -> anyhow::Result<()> {
 /// checked each time, or an upgrade leaves browsers asking for files that are gone.
 async fn cache_headers(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     let path = req.uri().path();
-    let value = if path.starts_with("/api/") || path.starts_with("/office/") || path == "/dav" || path.starts_with("/dav/") {
+    let value = if path.starts_with("/api/") || path.starts_with("/office/") || path.starts_with("/worker/") || path == "/dav" || path.starts_with("/dav/") {
         None
     } else if path.starts_with("/assets/") {
         Some("public, max-age=31536000, immutable")
@@ -348,11 +377,14 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         setup_lock: Default::default(),
         dummy_hash,
         busy_uploads: Default::default(),
+        offered: Default::default(),
+        converting: Default::default(),
     };
     let report = app.lib.scan().await?;
     tracing::info!(?report, "scanned the data folder");
     tokio::spawn(watch(app.clone()));
     tokio::spawn(housekeeping(app.clone()));
+    tokio::spawn(index::run(app.clone()));
     let collecting = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -414,6 +446,10 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/public/{token}/content", get(public::content))
         .route("/public/{token}/upload", axum::routing::put(public::upload).layer(DefaultBodyLimit::disable()))
         .route("/files", get(files::list))
+        .route("/thumb/{node}", get(index::thumb))
+        .route("/search", get(index::search))
+        .route("/video/{node}", get(index::video).post(index::start_convert))
+        .route("/photos", get(index::photos))
         .route("/folders", post(files::new_folder))
         .route("/move", post(files::rename))
         .route("/content", get(files::content))
@@ -442,6 +478,8 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     let editor = Router::new()
         .route("/office/file/{node}", get(office::file))
         .route("/office/callback/{key}", post(office::callback))
+        // and the worker's, which carry a one-time name for one file
+        .route("/worker/file/{token}", get(index::file))
         .with_state(app.clone());
     let mut router = Router::new().nest("/api", api).merge(dav).merge(editor);
     if !app.cfg.static_dir.is_empty() {
@@ -456,8 +494,8 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     // the editor's script and frame come from the document server
     let editor_origin = app.office.as_ref().map_or(String::new(), |o| format!(" {}", o.browser_origin()));
     let policy = HeaderValue::from_str(&format!(
-        "default-src 'self'; script-src 'self'{editor_origin}; frame-src 'self'{editor_origin}; style-src 'self' 'unsafe-inline'; \
-         img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{editor_origin}; frame-src 'self'{editor_origin}; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     ))
     .context("ONLYOFFICE_URL")?;
     let header = |name: HeaderName, value: &'static str| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));

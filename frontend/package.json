@@ -4,10 +4,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "node pdf-assets.mjs",
+    "prebuild": "node pdf-assets.mjs",
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.15.4",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tus-js-client": "^4.3.1"

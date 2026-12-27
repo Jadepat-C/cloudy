@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import { api, contentUrl, fail, features, hashFor, isDocument, size, type Shared } from './api'
+import { api, contentUrl, fail, fileKind, hashFor, opensInEditor, size, type Shared } from './api'
+import { Viewer, type Seen } from './Viewer'
 
 /** "Shared with me", favourites and tagged items: entries from all over, each with its own root. */
 export function Items({ title, url, empty }: { title: string; url: string; empty: string }) {
   const [items, setItems] = useState<Shared[] | null>(null)
+  const [open, setOpen] = useState<Seen | null>(null)
   useEffect(() => {
     setItems(null)
     api<Shared[]>(url).then(setItems, fail)
@@ -20,10 +22,15 @@ export function Items({ title, url, empty }: { title: string; url: string; empty
               <a className="min-w-0 flex-1 truncate font-medium" href={hashFor(n.root, n.path)}>
                 {n.name}
               </a>
-            ) : features.office && isDocument(n.name) ? (
+            ) : opensInEditor(n.name, n.perms.includes('download')) ? (
               <a className="min-w-0 flex-1 truncate" href={`#/edit/${n.id}`}>
                 {n.name}
               </a>
+            ) : fileKind(n.name) ? (
+              // pictures, video and PDF have a server-made preview even for people who may only look
+              <button className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => setOpen({ ...n, download: n.perms.includes('download'), thumb: ['image', 'raw', 'video', 'pdf'].includes(fileKind(n.name) ?? '') })}>
+                {n.name}
+              </button>
             ) : n.perms.includes('download') ? (
               <a className="min-w-0 flex-1 truncate" href={contentUrl(n.root, n.path)} download>
                 {n.name}
@@ -36,6 +43,7 @@ export function Items({ title, url, empty }: { title: string; url: string; empty
           </li>
         ))}
       </ul>
+      {open && <Viewer file={open} onClose={() => setOpen(null)} />}
     </div>
   )
 }

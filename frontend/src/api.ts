@@ -44,17 +44,34 @@ const messages: Record<string, string> = {
 export const errorText = (e: unknown) => (e instanceof ApiError ? (messages[e.code] ?? `Something went wrong (${e.code}).`) : 'Something went wrong.')
 export const fail = (e: unknown) => alert(errorText(e))
 
-export type Node = { id: string; path: string; name: string; is_dir: boolean; size: number; modified: number; favourite?: boolean; tags?: string[] }
+export type Node = { id: string; path: string; name: string; is_dir: boolean; size: number; modified: number; favourite?: boolean; tags?: string[]; thumb?: boolean }
+export type Found = Node & { root: string | null; download: boolean; snippet?: string | null }
 export type Listing = { id: string; perms: Perm[]; entries: Node[] }
 export type Perm = 'read' | 'download' | 'comment' | 'write' | 'share'
 export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null }
 export type Trashed = { id: string; path: string; name: string; is_dir: boolean; size: number; deleted: number }
 export type Version = { id: string; size: number; created: number }
-export type Me = { username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean }
+export type Me = { username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean }
 
 /** What this server can do; set once someone is signed in. */
-export const features = { office: false }
-export const isDocument = (name: string) => /\.(docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|pdf)$/i.test(name)
+export const features = { office: false, videoConvert: false }
+/** Opened in the document editor, when there is one. PDF and plain text have the viewer. */
+export const isOffice = (name: string) => /\.(docx?|xlsx?|pptx?|od[tsp]|rtf)$/i.test(name)
+/** Everything the editor can open, whether or not there is also a viewer for it. */
+export const isDocument = (name: string) => isOffice(name) || /\.(txt|csv|pdf)$/i.test(name)
+/** Whether a click goes to the editor: office files, and for people who may only look, anything it can show. */
+export const opensInEditor = (name: string, download: boolean) => features.office && (isOffice(name) || (!download && isDocument(name)))
+
+const KINDS = {
+  image: /\.(jpe?g|png|gif|webp|avif|heic|heif|tiff?|bmp)$/i,
+  raw: /\.(dng|cr2|cr3|nef|arw|raf|orf|rw2|pef|srw)$/i,
+  video: /\.(mp4|m4v|mov|mkv|webm|avi|mpg|mpeg|ts|flv|wmv|3gp)$/i,
+  audio: /\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)$/i,
+  pdf: /\.pdf$/i,
+  text: /\.(txt|md|markdown|csv|tsv|json|xml|ya?ml|toml|ini|conf|log|rs|py|js|jsx|tsx|java|c|h|cpp|hpp|cs|go|rb|php|sh|sql|css|html?|svg|tex|srt)$/i,
+}
+export const fileKind = (name: string) => (Object.keys(KINDS) as (keyof typeof KINDS)[]).find((k) => KINDS[k].test(name))
+export const thumbUrl = (n: { id: string; modified: number }, preview = false) => `/api/thumb/${n.id}?v=${n.modified}${preview ? '&size=preview' : ''}`
 
 export function size(n: number) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']

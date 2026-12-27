@@ -11,6 +11,11 @@ struct Cli {
 enum Command {
     /// Run the server
     Serve(cloudy::api::Config),
+    /// Make thumbnails and searchable text for a server (needs ffmpeg, libvips, poppler and tesseract)
+    Worker {
+        #[arg(long, env = "BIND_ADDR", default_value = "127.0.0.1:8091")]
+        bind_addr: String,
+    },
     /// Exit 0 if the server on this machine answers (for container health checks)
     Healthcheck {
         #[arg(long, env = "BIND_ADDR", default_value = "127.0.0.1:8090")]
@@ -36,6 +41,7 @@ async fn main() -> anyhow::Result<()> {
         .init();
     match Cli::parse().command {
         Command::Serve(cfg) => cloudy::api::serve(cfg).await,
+        Command::Worker { bind_addr } => cloudy::worker::serve(&bind_addr).await,
         Command::Healthcheck { bind_addr } => {
             anyhow::ensure!(healthy(&bind_addr), "not answering");
             Ok(())

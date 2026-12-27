@@ -8,7 +8,7 @@ read -rp "Web address people will use (e.g. https://cloud.example.com): " origin
 read -rp "Folder for files [./data]: " data
 data=${data:-./data}
 read -rp "Address for the document editor (e.g. https://office.example.com), blank for none: " office
-mkdir -p "$data" db
+mkdir -p "$data" db cache
 code=$(random 8)
 (umask 077; cat > .env <<END
 PUBLIC_ORIGIN=${origin%/}

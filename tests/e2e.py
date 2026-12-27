@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check against a real server on a throwaway database. Needs dev/compose.yaml up and `cargo build`.
 Usage: python3 tests/e2e.py [big-upload-size-in-MB]"""
-import base64, hashlib, http.client, http.server, io, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, hmac, struct, zipfile
+import urllib.parse, base64, hashlib, http.client, http.server, io, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, hmac, struct, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, ORIGIN, DB = 8091, "http://localhost:8091", "cloudy_e2e"
@@ -64,6 +64,13 @@ _smtp = socket.create_server(("127.0.0.1", 0))
 SMTP = _smtp.getsockname()[1]
 threading.Thread(target=mail_server, args=(_smtp,), daemon=True).start()
 
+# the real worker, in its container (build it first: docker build --target worker -t cloudy-worker:local .)
+WORKER = 8093
+def start_worker():
+    subprocess.run(["docker", "rm", "-f", "cloudy-e2e-worker"], capture_output=True)
+    subprocess.run(["docker", "run", "-d", "--name", "cloudy-e2e-worker", "--network", "host", "--read-only", "--tmpfs", "/tmp:mode=1777",
+                    "--cap-drop", "ALL", "-e", f"BIND_ADDR=127.0.0.1:{WORKER}", "cloudy-worker:local"], check=True, capture_output=True)
+
 def check(name, ok, detail=""):
     print(("ok   " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
     if not ok: fails.append(name)
@@ -74,7 +81,8 @@ def psql(sql):
 def start(data):
     env = dict(os.environ, DATABASE_URL=f"postgres://cloudy:cloudy@127.0.0.1:55433/{DB}", DATA_DIR=data, BIND_ADDR=f"127.0.0.1:{PORT}",
                PUBLIC_ORIGIN=ORIGIN, SETUP_CODE="e2e-code", SECRET_KEY="11" * 32, RUST_LOG="cloudy=warn",
-               ONLYOFFICE_URL=DS, ONLYOFFICE_JWT_SECRET=DS_SECRET, SMTP_URL=f"smtp://127.0.0.1:{SMTP}", SMTP_FROM="Cloudy <cloudy@example.test>")
+               ONLYOFFICE_URL=DS, ONLYOFFICE_JWT_SECRET=DS_SECRET, SMTP_URL=f"smtp://127.0.0.1:{SMTP}", SMTP_FROM="Cloudy <cloudy@example.test>",
+               WORKER_URL=f"http://127.0.0.1:{WORKER}", WORKER_CLOUDY_URL=f"http://127.0.0.1:{PORT}", INDEX_QUIET="0", INDEX_EVERY="1", VIDEO_CONVERT="true")
     p = subprocess.Popen([f"{ROOT}/backend/target/debug/cloudy", "serve"], env=env)
     for _ in range(12000):
         try:
@@ -307,6 +315,75 @@ def office_and_news(alice):
     check("a deletion by someone else shows", any(i.get("trashed") and i["name"] == "n2.docx" for i in get(alice, "/api/notifications")[1]["items"]))
     check("mark as read", post(alice, "/api/notifications/read")[0] == 200 and get(alice, "/api/notifications")[1]["unread"] == 0)
 
+def find_and_view(alice):
+    """Thumbnails, text and OCR search, photos, and who gets to see them."""
+    mine, friend, out = alice, person(alice, "sfriend"), person(alice, "sout")
+    home = f"{data}/files/alice"
+    os.mkdir(f"{home}/find")
+    fixtures = os.path.join(ROOT, "tests", "fixtures")
+    shutil.copy(f"{fixtures}/thai-scan.pdf", f"{home}/find/scan.pdf")
+    shutil.copy(f"{fixtures}/photo.heic", f"{home}/find/photo.heic")
+    with open(f"{home}/find/old.txt", "wb") as f: f.write("บันทึกการประชุมเก่า".encode("cp874"))
+    with open(f"{home}/find/report.docx", "wb") as f:
+        z = io.BytesIO()
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as d: d.writestr("word/document.xml", "<w:p><w:r><w:t>Quarterly ele</w:t></w:r><w:r><w:t>phants</w:t></w:r></w:p>")
+        f.write(z.getvalue())
+    with open(f"{home}/find/broken.jpg", "wb") as f: f.write(b"this is not a picture")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:d=2", "-pix_fmt", "yuv420p", f"{home}/find/clip.mp4"], check=True)
+
+    find = lambda who, q: get(who, "/api/search?q=" + urllib.parse.quote(q))[1]
+    names = lambda who, q: sorted(r["name"] for r in find(who, q))
+    check("a Thai phrase in a scanned PDF is found", wait(lambda: names(mine, "ผู้ใหญ่บ้าน") == ["photo.heic", "scan.pdf"], 90), str(find(mine, "ผู้ใหญ่บ้าน")))
+    check("...(and in a photo of the same words)", "photo.heic" in names(mine, "ผู้ใหญ่บ้าน"))
+    check("...with ำ and a tone mark, despite OCR", "scan.pdf" in names(mine, "ค่าน้ำประปา"), str(find(mine, "ค่าน้ำประปา")))
+    check("...and shows where", "ผู้ใหญ่บ้าน" in find(mine, "ผู้ใหญ่บ้าน")[-1]["snippet"])
+    check("old Thai encoding", wait(lambda: names(mine, "การประชุม") == ["old.txt"]))
+    check("words split inside a Word file", wait(lambda: names(mine, "quarterly elephants") == ["report.docx"]))
+    check("by name, in any case", names(mine, "SCAN.P") == ["scan.pdf"])
+    check("% and _ mean themselves", names(mine, "%") == [] and names(mine, "s_an") == [])
+    check("others find nothing", names(out, "ผู้ใหญ่บ้าน") == [] and names(out, "scan") == [] and names(friend, "scan") == [])
+
+    listed = lambda: {e["name"]: e for e in get(mine, "/api/files?path=find")[1]["entries"]}
+    check("thumbnails for pictures, PDF and video", wait(lambda: all(listed()[n]["thumb"] for n in ["photo.heic", "scan.pdf", "clip.mp4"]), 90))
+    check("none for a broken file", not listed()["broken.jpg"]["thumb"])
+    node = listed()["photo.heic"]["id"]
+    s, body, h = req("GET", f"/api/thumb/{node}", cookie=mine)
+    check("a thumbnail is a small WebP", s == 200 and body[8:12] == b"WEBP" and h["content-type"] == "image/webp" and len(body) < 60000)
+    check("and a larger preview", req("GET", f"/api/thumb/{node}?size=preview", cookie=mine)[0] == 200)
+    check("not for others", req("GET", f"/api/thumb/{node}", cookie=out)[0] == 404 and req("GET", f"/api/thumb/{node}")[0] == 401)
+    photos = lambda who: sorted(p["name"] for p in get(who, "/api/photos")[1])
+    check("photos lists pictures and videos", set(photos(mine)) >= {"clip.mp4", "photo.heic"} and "scan.pdf" not in photos(mine), str(photos(mine)))
+    check("...only one's own", photos(out) == [])
+    check("the worker's file address is closed", req("GET", "/worker/file/" + "0" * 64)[0] == 404)
+
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:d=2", "-c:v", "mpeg4", f"{home}/find/old.avi"], check=True)
+    check("video to convert appears", wait(lambda: "old.avi" in listed()))
+    video = listed()["old.avi"]["id"]
+    check("nothing converted unasked", req("GET", f"/api/video/{video}", cookie=mine)[1] == b'{"state":"none"}')
+    check("others can't ask", post(out, f"/api/video/{video}")[0] == 404)
+    post(mine, f"/api/video/{video}")
+    check("converted to a video browsers play", wait(lambda: req("GET", f"/api/video/{video}", cookie=mine)[0] == 200, 60))
+    s, body, h = req("GET", f"/api/video/{video}", cookie=mine, headers={"Range": "bytes=0-31"})
+    check("...served in ranges", s == 206 and b"ftyp" in body and len(body) == 32)
+
+    folder = node_id(mine, "", "find")
+    post(mine, f"/api/nodes/{folder}/shares", {"user": "sfriend", "perms": ["read"]})
+    hit = find(friend, "ผู้ใหญ่บ้าน")
+    check("shared: found, under the shared folder", sorted(r["path"] for r in hit) == ["photo.heic", "scan.pdf"] and all(r["root"] == folder for r in hit), str(hit))
+    check("view-only sees reduced pictures, not the file", req("GET", f"/api/thumb/{node}?size=preview", cookie=friend)[0] == 200
+          and req("GET", f"/api/content?root={folder}&path=photo.heic", cookie=friend)[0] == 403)
+    check("...and search and photos say so", not any(r["download"] for r in hit) and all(r["download"] for r in find(mine, "ผู้ใหญ่บ้าน"))
+          and not any(r["download"] for r in get(friend, "/api/photos")[1]))
+    grant = next(g for g in get(mine, f"/api/nodes/{folder}/shares")[1]["grants"] if g["user"] == "sfriend")
+    req("DELETE", f"/api/grants/{grant['id']}", cookie=mine)
+    check("unshared: gone again", names(friend, "ผู้ใหญ่บ้าน") == [] and req("GET", f"/api/thumb/{node}", cookie=friend)[0] == 404)
+
+    with open(f"{home}/find/old.txt", "wb") as f: f.write("replaced with zebras".encode())
+    check("a changed file is read again", wait(lambda: names(mine, "zebras") == ["old.txt"]) and names(mine, "การประชุม") == [])
+    post(mine, "/api/trash", {"path": "find/scan.pdf"})
+    check("trashed files are not found", names(mine, "ผู้ใหญ่บ้าน") == ["photo.heic"])
+    post(mine, "/api/trash", {"path": "find"})
+
 ROLES = {"viewonly": ["read"], "viewer": ["read", "download"], "editor": ["read", "download", "write"],
          "manager": ["read", "download", "write", "share"]}
 
@@ -475,6 +552,7 @@ def webdav(alice):
 
 data = tempfile.mkdtemp(prefix="e2e-", dir=f"{ROOT}/backend/target")
 psql(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)"); psql(f"CREATE DATABASE {DB}")
+start_worker()
 server = start(data)
 try:
     check("anonymous is refused", req("GET", "/api/files")[0] == 401)
@@ -594,6 +672,7 @@ try:
         global server
         server.kill(); server.wait(); server = start(data)
     recovery(alice, restart)
+    find_and_view(alice)
 
     os.makedirs(f"{data}/files/alice/many")
     for i in range(5000): open(f"{data}/files/alice/many/file-{i:04}.txt", "w").write(str(i))
@@ -627,6 +706,7 @@ try:
     check("password guessing is throttled", s == 429)
 finally:
     server.kill(); server.wait()
+    subprocess.run(["docker", "rm", "-f", "cloudy-e2e-worker"], capture_output=True)
     shutil.rmtree(data, ignore_errors=True)
     psql(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
 print(f"\n{len(fails)} failed" if fails else "\nall passed")

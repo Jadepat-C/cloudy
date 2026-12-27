@@ -1,16 +1,18 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, contentUrl, errorText, fail, features, hashFor, isDocument, join, query, size, when, type Listing, type Node, type Version } from './api'
+import { api, contentUrl, errorText, fail, features, fileKind, hashFor, opensInEditor, join, query, size, thumbUrl, when, type Listing, type Node, type Version } from './api'
 import { Activity } from './History'
 import { FolderPicker } from './Picker'
 import { Sharing } from './Sharing'
 import { Dialog } from './ui'
+import { Viewer, type Seen } from './Viewer'
 import { dropped, picked, useUploads } from './uploads'
 
 export function Files({ root, dir, title }: { root: string | null; dir: string; title: string }) {
   const [listing, setListing] = useState<Listing | null>(null)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<Node | null>(null)
+  const [open, setOpen] = useState<Seen | null>(null)
   const [dragging, setDragging] = useState(false)
   const [filter, setFilter] = useState('')
   const picker = useRef<HTMLInputElement>(null)
@@ -155,16 +157,26 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
             if (!n) return null
             return (
               <div key={n.id} className="absolute inset-x-0 flex items-center gap-3 border-b border-line px-3 hover:bg-paper-2" style={{ top: v.start, height: v.size }}>
-                <span aria-hidden>{n.is_dir ? '📁' : '📄'}</span>
+                {n.thumb ? (
+                  <img className="h-8 w-8 rounded object-cover" src={thumbUrl(n)} alt="" loading="lazy" />
+                ) : (
+                  <span className="w-8 text-center" aria-hidden>
+                    {n.is_dir ? '📁' : '📄'}
+                  </span>
+                )}
                 <span className="flex min-w-0 flex-1 items-center gap-2">
                   {n.is_dir ? (
                     <a className="truncate font-medium" href={hashFor(root, n.path)}>
                       {n.name}
                     </a>
-                  ) : features.office && isDocument(n.name) ? (
+                  ) : opensInEditor(n.name, can('download')) ? (
                     <a className="truncate" href={`#/edit/${n.id}`}>
                       {n.name}
                     </a>
+                  ) : n.thumb || (can('download') && fileKind(n.name)) ? (
+                    <button className="truncate text-left hover:underline" onClick={() => setOpen({ ...n, root, download: can('download') })}>
+                      {n.name}
+                    </button>
                   ) : can('download') ? (
                     <a className="truncate" href={contentUrl(root, n.path)} download>
                       {n.name}
@@ -189,6 +201,8 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
           })}
         </div>
       </div>
+
+      {open && <Viewer file={open} around={nodes.filter((n) => !n.is_dir && (n.thumb || fileKind(n.name))).map((n) => ({ ...n, root, download: can('download') }))} onClose={() => setOpen(null)} />}
 
       {selected && listing && (
         <Actions

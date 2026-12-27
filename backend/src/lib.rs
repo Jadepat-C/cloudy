@@ -1,6 +1,10 @@
 pub mod access;
 pub mod api;
 pub mod auth;
+mod index;
+mod kinds;
+mod text;
+pub mod worker;
 pub mod activity;
 pub mod crypto;
 mod inbox;

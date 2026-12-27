@@ -6,3 +6,4 @@ dev-data/
 deploy/.env
 deploy/data/
 deploy/db/
+deploy/cache/

@@ -5,3 +5,4 @@ dev
 dev-data
 deploy
 .git
+frontend/public/pdfjs

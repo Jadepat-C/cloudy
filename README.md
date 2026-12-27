@@ -11,6 +11,8 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 - Sharing with people and groups, team folders, public links (password, expiry, upload-only), size limits
 - Favourites and tags
 - WebDAV, installable web app
+- Thumbnails and previews, a viewer for pictures, video, audio, PDF and text, and a Photos page
+- [Search by name and by content](docs/SEARCH.md), including text in scans and photos (OCR), Thai included
 - [Editing documents, spreadsheets and presentations together](docs/OFFICE.md) with OnlyOffice (optional)
 - Activity history per file, notifications in the app and by email
 - [Import from Nextcloud](docs/IMPORT.md)
