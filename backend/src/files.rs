@@ -130,8 +130,8 @@ pub async fn rename(State(app): State<App>, Auth(u): Auth, Json(r): Json<MoveReq
 pub async fn trash(State(app): State<App>, Auth(u): Auth, Json(r): Json<At>) -> AppResult<Json<Value>> {
     let at = place(&app, &u, r.root, &r.path).await?.inside()?;
     access::require(&app, &u, &at.path, WRITE).await?;
-    app.lib.trash(&at.path).await?;
-    Ok(Json(json!({ "ok": true })))
+    let id = app.lib.trash(&at.path).await?;
+    Ok(Json(json!({ "ok": true, "id": id })))
 }
 
 /// What was deleted from places this person can change.

@@ -5,7 +5,8 @@ import { degrees, PDFCheckBox, PDFDocument, PDFDropdown, PDFRadioGroup, PDFTextF
 import type { PDFDocumentProxy, PageViewport } from 'pdfjs-dist'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { api, contentUrl, errorText, fail, hashFor, join, type Listing } from './api'
-import { Dialog } from './ui'
+import { ChevronLeft } from 'lucide-react'
+import { ask, confirmAsk, Dialog, tell } from './ui'
 
 /** Something added to a page, in the page's own points as they appear on screen (from the top left). */
 type Item = { key: number; page: number; x: number; y: number; w: number; h: number } & ({ kind: 'mark' } | { kind: 'picture'; src: string })
@@ -167,7 +168,7 @@ export default function PdfTools({ id }: { id: string }) {
       const r = await res.json()
       if (!res.ok) throw new Error(r.error)
       if (r.conflict) {
-        alert(`The file was changed somewhere else meanwhile. Your work is kept as “${r.name}”, which opens now.`)
+        tell(`The file was changed somewhere else meanwhile. Your work is kept as “${r.name}”, which is open now.`, { bad: true })
         setItems([])
         setFilled({})
         location.hash = `#/pdf/${r.id}`
@@ -191,18 +192,19 @@ export default function PdfTools({ id }: { id: string }) {
     if (!sent.ok) throw new Error('Could not save the file.')
   }
 
-  const extract = () => {
+  const extract = async () => {
     const count = view!.numPages
-    const typed = prompt(`Which pages (1–${count}) should go into a new file? For example 1-3, 5`)?.trim()
+    const typed = (await ask('Extract pages', { label: 'Pages', body: `Which pages (1–${count}) should go into a new file? For example 1-3, 5`, action: 'Continue' }))?.trim()
     if (!typed) return
     const pages: number[] = []
     for (const part of typed.split(',')) {
       const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/)
       const [from, to] = m ? [Number(m[1]), Number(m[2] ?? m[1])] : [0, 0]
-      if (!m || from < 1 || to > count || from > to) return alert(`“${part.trim()}” is not a page or range between 1 and ${count}.`)
+      if (!m || from < 1 || to > count || from > to) return tell(`“${part.trim()}” is not a page or range between 1 and ${count}.`, { bad: true })
       for (let i = from; i <= to; i++) pages.push(i - 1)
     }
-    const name = prompt('Name of the new file', opened!.name.replace(/\.pdf$/i, ` pages ${typed.replace(/\s/g, '')}.pdf`))?.trim()
+    const suggested = opened!.name.replace(/\.pdf$/i, ` pages ${typed.replace(/\s/g, '')}.pdf`)
+    const name = (await ask('Name of the new file', { value: suggested, label: 'Name of the new file', action: 'Save', stem: true }))?.trim()
     if (!name) return
     working('Writing…', async () => {
       const source = await PDFDocument.load(await build())
@@ -226,11 +228,11 @@ export default function PdfTools({ id }: { id: string }) {
       return 'Joined. Press Save to keep it.'
     })
 
-  function place(page: number, x: number, y: number, w = 0, h = 0) {
+  async function place(page: number, x: number, y: number, w = 0, h = 0) {
     const key = next.current++
     if (tool === 'mark' && w > 3 && h > 3) setItems((i) => [...i, { key, page, x, y, w, h, kind: 'mark' }])
     if (tool === 'text') {
-      const text = prompt('Text to add')
+      const text = await ask('Add text', { label: 'Text to add', action: 'Add' })
       if (text?.trim()) {
         setItems((i) => [...i, { key, page, x, y, kind: 'picture', ...picture(text, 14) }])
         setTool('move')
@@ -252,8 +254,13 @@ export default function PdfTools({ id }: { id: string }) {
   return (
     <div className="flex h-dvh flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-line bg-paper p-2">
-        <a className="btn" href={hashFor(opened.root, opened.path.split('/').slice(0, -1).join('/'))} onClick={(e) => changed && !confirm('Leave without saving?') && e.preventDefault()}>
-          ‹ Files
+        <a className="btn" href={hashFor(opened.root, opened.path.split('/').slice(0, -1).join('/'))} onClick={(e) => {
+          if (!changed) return
+          e.preventDefault()
+          const to = e.currentTarget.hash
+          confirmAsk('Leave without saving?', { body: 'What you added to this PDF will be lost.', action: 'Leave', danger: true }).then((yes) => yes && (location.hash = to))
+        }}>
+          <ChevronLeft size={16} /> Files
         </a>
         <h1 className="min-w-0 flex-1 truncate font-semibold">{opened.name}</h1>
         {button('move', 'Move')}

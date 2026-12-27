@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, fail, size, when, type Trashed } from './api'
+import { Trash2 } from 'lucide-react'
+import { api, day, fail, size, type Trashed } from './api'
+import { FileMark } from './FileMark'
+import { confirmAsk, Empty, Page } from './ui'
 
 export function Trash() {
   const [items, setItems] = useState<Trashed[] | null>(null)
@@ -7,28 +10,36 @@ export function Trash() {
   useEffect(load, [load])
   const run = (p: Promise<unknown>) => p.then(load, fail)
 
+  const destroy = async (t: Trashed) => {
+    if (await confirmAsk(`Delete “${t.name}” for good?`, { body: 'This also removes its earlier versions. It can’t be undone.', action: 'Delete for good', danger: true })) run(api(`/trash/${t.id}`, undefined, 'DELETE'))
+  }
+
   return (
-    <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-paper shadow">
-      <h2 className="border-b border-line p-3 font-semibold">Trash</h2>
-      {items?.length === 0 && <p className="p-8 text-center text-muted">The trash is empty.</p>}
+    <Page title="Trash">
+      {items?.length === 0 && (
+        <Empty icon={Trash2} title="The trash is empty.">
+          Deleted files wait here, so they can be put back.
+        </Empty>
+      )}
       <ul>
         {items?.map((t) => (
-          <li key={t.id} className="flex flex-wrap items-center gap-3 border-b border-line px-3 py-2">
-            <div className="min-w-0 flex-1">
+          <li key={t.id} className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2">
+            <FileMark name={t.name} folder={t.is_dir} />
+            <div className="min-w-0 flex-1 basis-48">
               <div className="truncate">{t.name}</div>
               <div className="truncate text-sm text-muted">
-                {t.path} · {size(t.size)} · deleted {when(t.deleted)}
+                Was in {t.path.split('/').slice(1, -1).join(' / ') || 'the top folder'}, deleted {day(t.deleted)}, {size(t.size)}
               </div>
             </div>
             <button className="btn" onClick={() => run(api(`/trash/${t.id}/restore`, {}))}>
               Restore
             </button>
-            <button className="btn text-red-600" onClick={() => confirm(`Delete “${t.name}” for good?`) && run(api(`/trash/${t.id}`, undefined, 'DELETE'))}>
+            <button className="btn text-danger" onClick={() => destroy(t)}>
               Delete for good
             </button>
           </li>
         ))}
       </ul>
-    </div>
+    </Page>
   )
 }

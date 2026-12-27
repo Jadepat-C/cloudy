@@ -36,7 +36,9 @@ export function SignIn({ setup, options, invite, failed, onDone }: { setup: bool
   return (
     <main className="grid min-h-dvh place-items-center p-4">
       <form onSubmit={submit} className="w-full max-w-sm space-y-3 rounded-xl border border-line bg-paper p-6 shadow-lg">
-        <h1 className="text-2xl font-semibold">Cloudy</h1>
+        <h1 className="mb-2 flex items-center justify-center gap-2.5 text-2xl font-semibold">
+          <img src="/icon.svg" alt="" className="size-9 rounded-lg" /> Cloudy
+        </h1>
         {setup && <p className="text-sm text-muted">Create the first administrator. The setup code is in the server log.</p>}
         {password && (
           <>
@@ -46,7 +48,7 @@ export function SignIn({ setup, options, invite, failed, onDone }: { setup: bool
             {needCode && <input className="field" placeholder="6-digit or recovery code" autoComplete="one-time-code" autoFocus value={form.code} onChange={set('code')} required />}
           </>
         )}
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {error && <p className="text-sm text-danger">{error}</p>}
         {password && (
           <button className="btn-primary w-full py-2" disabled={busy}>
             {register ? 'Create account' : 'Sign in'}

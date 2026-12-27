@@ -109,7 +109,7 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
         <>
           <h3 className="mt-4 mb-1 font-medium">Public links</h3>
           <form className="flex flex-wrap items-center gap-2" onSubmit={link}>
-            <input className="field !w-40" type="password" placeholder="Password (optional)" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            <input className="field !w-52" type="password" placeholder="Password (optional)" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
             <input className="field !w-32" type="number" min={1} max={3650} placeholder="Days valid" value={days} onChange={(e) => setDays(e.target.value)} />
             {node.is_dir && (
               <label className="flex items-center gap-1 text-sm">
@@ -143,7 +143,7 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
           </ul>
         </>
       )}
-      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      {error && <p className="mt-2 text-sm text-danger">{error}</p>}
     </Dialog>
   )
 }

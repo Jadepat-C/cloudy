@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
 import { api, contentUrl, fail, fileKind, hashFor, opensInEditor, size, type Shared } from './api'
+import { Star, Tag, Users } from 'lucide-react'
+import { FileMark } from './FileMark'
+import { Empty, Page } from './ui'
 import { Viewer, type Seen } from './Viewer'
 
 /** "Shared with me", favourites and tagged items: entries from all over, each with its own root. */
@@ -11,13 +14,16 @@ export function Items({ title, url, empty }: { title: string; url: string; empty
     api<Shared[]>(url).then(setItems, fail)
   }, [url])
   return (
-    <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-paper shadow">
-      <h2 className="border-b border-line p-3 font-semibold">{title}</h2>
-      {items?.length === 0 && <p className="p-8 text-center text-muted">{empty}</p>}
+    <Page title={title}>
+      {items?.length === 0 && (
+        <Empty icon={url === '/shared' ? Users : url === '/marked' ? Star : Tag} title={empty}>
+          {url === '/shared' ? 'Files and folders that others share with you appear here.' : url === '/marked' ? 'Add one from the ⋮ menu of any file.' : null}
+        </Empty>
+      )}
       <ul>
         {items?.map((n) => (
-          <li key={n.id} className="flex items-center gap-3 border-b border-line px-3 py-3">
-            <span aria-hidden>{n.is_dir ? '📁' : '📄'}</span>
+          <li key={n.id} className="flex items-center gap-3 border-b border-line px-4 py-2">
+            <FileMark name={n.name} folder={n.is_dir} />
             {n.is_dir ? (
               <a className="min-w-0 flex-1 truncate font-medium" href={hashFor(n.root, n.path)}>
                 {n.name}
@@ -44,6 +50,6 @@ export function Items({ title, url, empty }: { title: string; url: string; empty
         ))}
       </ul>
       {open && <Viewer file={open} onClose={() => setOpen(null)} />}
-    </div>
+    </Page>
   )
 }

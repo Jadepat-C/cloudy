@@ -1,3 +1,4 @@
+import { Bell, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, Star, Trash2, UserCog, Users, type LucideIcon } from 'lucide-react'
 import { lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Account } from './Account'
@@ -10,6 +11,8 @@ import { Notes } from './Notes'
 import { lockPrivate, Private } from './Private'
 import { Photos, Search } from './Find'
 import './index.css'
+import { stopUploads, UploadTray } from './uploads'
+import { Menu, Messages } from './ui'
 import { Items } from './Lists'
 import { Public } from './Public'
 import { Trash } from './Trash'
@@ -86,28 +89,30 @@ function App() {
       </Suspense>
     )
 
-  const tab = (name: string, label: string, also: string[] = []) => (
-    <a href={`#/${name}`} className={`rounded-md px-3 py-1.5 text-sm whitespace-nowrap ${[name, ...also].includes(page) ? 'bg-accent text-white' : 'hover:bg-paper'}`}>
-      {label}
-    </a>
-  )
+  const places: Place[] = [
+    { name: 'files', label: 'Files', icon: FilesIcon, also: [''] },
+    { name: 'shared', label: 'Shared', icon: Users, also: ['s'] },
+    { name: 'photos', label: 'Photos', icon: Image },
+    { name: 'notes', label: 'Notes', icon: NotebookPen },
+    { name: 'favourites', label: 'Favourites', icon: Star, also: ['tag'] },
+    { name: 'private', label: 'Private', icon: Lock },
+    { name: 'trash', label: 'Trash', icon: Trash2 },
+  ]
+  const here = (p: Place) => p.name === page || !!p.also?.includes(page)
+  const signOut = () => {
+    lockPrivate()
+    stopUploads()
+    api('/logout', {}).then(refresh)
+  }
   return (
-    <div className="mx-auto flex h-dvh max-w-5xl flex-col gap-3 p-3">
-      <header className="flex flex-wrap items-center gap-1">
-        <nav className="flex w-full items-center gap-1 overflow-x-auto md:w-auto">
-        <span className="mr-2 hidden text-lg font-semibold sm:inline">Cloudy</span>
-        {tab('files', 'Files')}
-        {tab('photos', 'Photos')}
-        {tab('notes', 'Notes')}
-        {tab('private', 'Private')}
-        {tab('shared', 'Shared', ['s'])}
-        {tab('favourites', 'Favourites', ['tag'])}
-        {tab('trash', 'Trash')}
-        {tab('inbox', unread ? `Inbox (${unread})` : 'Inbox')}
-        {tab('account', 'Account')}
-        </nav>
+    <div className="flex h-dvh flex-col">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-paper px-3 md:grid md:grid-cols-[1fr_minmax(0,30rem)_1fr] md:px-4">
+        <a href="#/files" className="flex items-center gap-2 text-lg font-semibold">
+          <img src="/icon.svg" alt="" className="size-7 rounded-md" />
+          <span className="hidden sm:inline">Cloudy</span>
+        </a>
         <form
-          className="ml-auto flex-1 md:flex-none"
+          className="relative min-w-0 flex-1"
           role="search"
           onSubmit={(e) => {
             e.preventDefault()
@@ -115,12 +120,33 @@ function App() {
             if (q) location.hash = `#/search/${encodeURIComponent(q)}`
           }}
         >
-          <input className="field !py-1 !text-sm md:!w-32 lg:!w-40" type="search" name="q" placeholder="Search" aria-label="Search names and contents" />
+          <SearchIcon size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" />
+          <input className="field !bg-paper-2 !py-1.5 !pl-9 !text-sm" type="search" name="q" placeholder="Search names and contents" aria-label="Search names and contents" />
         </form>
-        <button className="btn whitespace-nowrap" onClick={() => (lockPrivate(), api('/logout', {}).then(refresh))}>
-          Sign out
-        </button>
+        <div className="flex items-center justify-end gap-1">
+          <a href="#/inbox" className={`btn-icon relative ${page === 'inbox' ? '!bg-accent-soft !text-ink' : ''}`} aria-label={unread ? `Inbox, ${unread} new` : 'Inbox'} title="Inbox">
+            <Bell size={18} />
+            {unread > 0 && <span className="absolute top-0.5 right-0.5 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] leading-4 font-semibold text-white">{unread}</span>}
+          </a>
+          <Menu
+            label="Your account"
+            className="flex size-8 cursor-pointer items-center justify-center rounded-full bg-accent text-sm font-semibold text-white"
+            items={[
+              { label: 'Account and settings', icon: UserCog, href: '#/account' },
+              { label: 'Sign out', icon: LogOut, onSelect: signOut },
+            ]}
+          >
+            {me.username.slice(0, 2).toUpperCase()}
+          </Menu>
+        </div>
       </header>
+      <div className="flex min-h-0 flex-1">
+        <nav className="hidden w-48 shrink-0 flex-col gap-0.5 p-3 md:flex" aria-label="Places">
+          {places.map((p) => (
+            <PlaceLink key={p.name} place={p} on={here(p)} className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${here(p) ? 'bg-paper font-semibold text-accent shadow' : 'hover:bg-paper/60'} ${p.name === 'private' ? 'mt-3' : ''}`} />
+          ))}
+        </nav>
+        <main className="mx-auto flex min-h-0 w-full max-w-6xl min-w-0 flex-1 flex-col gap-3 p-2 md:py-3 md:pr-4 md:pl-0">
       {page === 'private' ? (
         <Private me={me} />
       ) : page === 'notes' ? (
@@ -134,7 +160,7 @@ function App() {
       ) : page === 'trash' ? (
         <Trash />
       ) : page === 'account' || page === 'sso' ? (
-        <Account me={me} refresh={refresh} notice={page === 'sso' ? codeText(rest[0] ?? '') : ''} />
+        <Account me={me} refresh={refresh} section={page === 'sso' ? (rest[0] === 'import_started' ? 'apps' : 'security') : (rest[0] ?? '')} notice={page === 'sso' ? codeText(rest[0] ?? '') : ''} />
       ) : page === 'shared' ? (
         <Items title="Shared with me" url="/shared" empty="Nothing has been shared with you." />
       ) : page === 'favourites' ? (
@@ -146,12 +172,37 @@ function App() {
       ) : (
         <Files root={null} dir={page === 'files' ? rest.filter(Boolean).join('/') : ''} title="My files" />
       )}
+        </main>
+      </div>
+      <nav className="flex shrink-0 border-t border-line bg-paper pb-[env(safe-area-inset-bottom)] md:hidden" aria-label="Places">
+        {places.slice(0, 4).map((p) => (
+          <PlaceLink key={p.name} place={p} on={here(p)} className={`flex flex-1 flex-col items-center gap-0.5 py-2 text-xs ${here(p) ? 'font-semibold text-accent' : 'text-muted'}`} />
+        ))}
+        <Menu label="More places" className={`flex flex-1 cursor-pointer flex-col items-center gap-0.5 py-2 text-xs ${places.slice(4).some(here) ? 'font-semibold text-accent' : 'text-muted'}`} items={places.slice(4).map((p) => ({ label: p.label, icon: p.icon, href: `#/${p.name}` }))}>
+          <Ellipsis size={20} />
+          More
+        </Menu>
+      </nav>
+      <UploadTray />
     </div>
+  )
+}
+
+type Place = { name: string; label: string; icon: LucideIcon; also?: string[] }
+
+function PlaceLink({ place, on, className }: { place: Place; on: boolean; className: string }) {
+  const Icon = place.icon
+  return (
+    <a href={`#/${place.name}`} className={className} aria-current={on ? 'page' : undefined}>
+      <Icon size={18} />
+      {place.label}
+    </a>
   )
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
+    <Messages />
   </StrictMode>,
 )

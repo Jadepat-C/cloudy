@@ -81,7 +81,7 @@ export function Editor({ node }: { node: string }) {
         </button>
         <span className="truncate text-sm">{name}</span>
       </div>
-      {error && <p className="p-4 text-red-600">{error}</p>}
+      {error && <p className="p-4 text-danger">{error}</p>}
       <div id="editor-host" className="min-h-0 flex-1" />
     </div>
   )

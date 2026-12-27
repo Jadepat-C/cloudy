@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, fail, when } from './api'
 import { addPasskey, passkeysWork } from './passkeys'
-import { Card, useAction } from './ui'
+import { Card, confirmAsk, useAction } from './ui'
 
 type Connection = { id: string; email: string | null; provider: string; label: string | null }
 
@@ -52,7 +52,7 @@ const SWITCHES = [
 const empty = { id: '', enabled: true, issuer: '', client_id: '', client_secret: '', label: '', allowed_domains: '', trust_email: false }
 
 /** For administrators: which ways of signing in are on. */
-export function SignInSettings({ onProviders }: { onProviders: () => void }) {
+export function SignInSettings() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [form, setForm] = useState<typeof empty | null>(null)
   const { message, run } = useAction()
@@ -68,7 +68,7 @@ export function SignInSettings({ onProviders }: { onProviders: () => void }) {
       await api(form.id ? `/admin/sso/${form.id}` : '/admin/sso', body)
       setForm(null)
       load()
-      onProviders()
+     
       return 'Saved.'
     })
   }
@@ -96,7 +96,7 @@ export function SignInSettings({ onProviders }: { onProviders: () => void }) {
             <button className="btn" onClick={() => setForm({ ...p, client_secret: '', allowed_domains: p.allowed_domains.join(' ') })}>
               Edit
             </button>
-            <button className="btn" onClick={() => confirm('Remove this provider?') && run(async () => (await api(`/admin/sso/${p.id}`, undefined, 'DELETE'), load(), onProviders(), 'Removed.'))}>
+            <button className="btn" onClick={async () => (await confirmAsk('Remove this provider?', { body: 'People who sign in with it will need another way.', action: 'Remove', danger: true })) && run(async () => (await api(`/admin/sso/${p.id}`, undefined, 'DELETE'), load(), 'Removed.'))}>
               Remove
             </button>
           </li>

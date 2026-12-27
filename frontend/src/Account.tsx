@@ -5,30 +5,66 @@ import { Roles } from './Roles'
 import { Webhooks } from './Webhooks'
 import { Sharing } from './Sharing'
 import { Connections, Passkeys, SignInSettings } from './SignInSettings'
-import { Card, useAction } from './ui'
+import { ask, Card, confirmAsk, tell, useAction } from './ui'
 
-export function Account({ me, refresh, notice }: { me: Me; refresh: () => void; notice: string }) {
-  const [providersChanged, setProvidersChanged] = useState(0)
+const SECTIONS = [
+  { id: 'security', label: 'Sign-in and security', admin: false },
+  { id: 'apps', label: 'Devices and import', admin: false },
+  { id: 'people', label: 'People', admin: true },
+  { id: 'server', label: 'Server', admin: true },
+]
+
+export function Account({ me, refresh, section, notice }: { me: Me; refresh: () => void; section: string; notice: string }) {
+  const tabs = SECTIONS.filter((s) => me.is_admin || !s.admin)
+  const at = tabs.find((s) => s.id === section)?.id ?? 'security'
   return (
-    <div className="min-h-0 flex-1 space-y-3 overflow-auto">
-      {notice && <p className="rounded-xl border border-line bg-paper p-4 text-sm shadow">{notice}</p>}
-      {me.password_login && <Password me={me} refresh={refresh} />}
-      {(me.totp || me.totp_allowed) && me.password_login && <TwoFactor me={me} refresh={refresh} />}
-      {me.passkey_login && <Passkeys hasPassword={me.has_password} />}
-      <Connections key={providersChanged} />
-      <Devices me={me} />
-      <Email me={me} refresh={refresh} />
-      <GoogleImport admin={me.is_admin} />
-      {me.is_admin && (
-        <>
-          <SignInSettings onProviders={() => setProvidersChanged((n) => n + 1)} />
-          <Users me={me} />
-          <Groups />
-          <Roles />
-          <Webhooks />
-          <Spaces />
-        </>
-      )}
+    <div className="min-h-0 flex-1 overflow-auto">
+      <div className="mx-auto max-w-2xl space-y-3 pb-4">
+        <h1 className="px-1 pt-1 text-xl font-semibold">Account and settings</h1>
+        {tabs.length > 1 && (
+          <nav className="flex gap-1 overflow-x-auto border-b border-line" aria-label="Settings">
+            {tabs.map((s) => (
+              <a key={s.id} href={`#/account/${s.id}`} aria-current={at === s.id ? 'page' : undefined} className={`border-b-2 px-3 py-2 text-sm whitespace-nowrap ${at === s.id ? 'border-accent font-semibold' : 'border-transparent text-muted hover:text-ink'}`}>
+                {s.label}
+              </a>
+            ))}
+          </nav>
+        )}
+        {notice && (
+          <p className="sheet p-4 text-sm" role="status">
+            {notice}
+          </p>
+        )}
+        {at === 'security' && (
+          <>
+            {me.password_login && <Password me={me} refresh={refresh} />}
+            {(me.totp || me.totp_allowed) && me.password_login && <TwoFactor me={me} refresh={refresh} />}
+            {me.passkey_login && <Passkeys hasPassword={me.has_password} />}
+            <Connections />
+            <Email me={me} refresh={refresh} />
+          </>
+        )}
+        {at === 'apps' && (
+          <>
+            <Devices me={me} />
+            <GoogleImport admin={me.is_admin} />
+          </>
+        )}
+        {at === 'people' && (
+          <>
+            <Users me={me} />
+            <Groups />
+            <Spaces />
+          </>
+        )}
+        {at === 'server' && (
+          <>
+            <SignInSettings />
+            <Roles />
+            <Webhooks />
+          </>
+        )}
+      </div>
     </div>
   )
 }
@@ -222,15 +258,15 @@ function Users({ me }: { me: Me }) {
               <>
                 <button
                   className="btn"
-                  onClick={() => {
-                    const p = prompt(`New password for ${u.username}`)
+                  onClick={async () => {
+                    const p = await ask(`New password for ${u.username}`, { label: 'New password', action: 'Set password', secret: true, body: 'Their passkeys and single sign-on connections are removed too.' })
                     if (p) change(u.username, { password: p }, 'Password set.')
                   }}
                 >
                   Password
                 </button>
                 {u.totp && (
-                  <button className="btn" onClick={() => confirm(`Turn off 2FA for ${u.username}?`) && change(u.username, { reset_2fa: true }, '2FA is off.')}>
+                  <button className="btn" onClick={async () => (await confirmAsk(`Turn off two-factor sign-in for ${u.username}?`, { action: 'Turn off', danger: true })) && change(u.username, { reset_2fa: true }, '2FA is off.')}>
                     Reset 2FA
                   </button>
                 )}
@@ -290,7 +326,7 @@ function Groups() {
             >
               Edit
             </button>
-            <button className="btn" onClick={() => confirm(`Delete group ${g.name}?`) && run(async () => (await api(`/groups/${encodeURIComponent(g.name)}`, undefined, 'DELETE'), load(), 'Deleted.'))}>
+            <button className="btn" onClick={async () => (await confirmAsk(`Delete the group ${g.name}?`, { action: 'Delete', danger: true })) && run(async () => (await api(`/groups/${encodeURIComponent(g.name)}`, undefined, 'DELETE'), load(), 'Deleted.'))}>
               Delete
             </button>
           </li>
@@ -320,12 +356,12 @@ function Spaces() {
     api<User[]>('/users').then((u) => setUsers(u.map((x) => x.username)), fail)
   }, [load])
   const limit = (top: string) => data.quotas.find((q) => q.top === top)?.bytes
-  const setLimit = (top: string, label: string) => {
+  const setLimit = async (top: string, label: string) => {
     const now = limit(top)
-    const value = prompt(`Limit for ${label} in GB (empty = no limit)`, now === undefined ? '' : String(now / 1e9))
+    const value = await ask(`Limit for ${label}`, { value: now === undefined ? '' : String(now / 1e9), label: 'Limit in GB', body: 'In GB. Leave empty for no limit.', action: 'Set limit' })
     if (value === null) return
     const gb = Number(value)
-    if (value && !(gb >= 0)) return alert('Enter a number.')
+    if (value && !(gb >= 0)) return tell('Enter a number.', { bad: true })
     run(async () => (await api('/admin/quota', { top, bytes: value ? Math.round(gb * 1e9) : null }), load(), 'Saved.'))
   }
   const row = (top: string, label: string, extra?: ReactNode) => (

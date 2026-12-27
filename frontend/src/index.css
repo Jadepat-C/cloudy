@@ -1,5 +1,15 @@
+@import '@fontsource/anuphan/400.css';
+@import '@fontsource/anuphan/500.css';
+@import '@fontsource/anuphan/600.css';
 @import 'tailwindcss';
 
+/*
+ * Kanb's "Planning wall": a cool grey wall with crisp paper pinned on it. The chrome stays ink and blue; colour
+ * lives in the file marks. Anuphan was drawn for Thai and Latin together, so mixed names share one rhythm.
+ */
+@theme {
+  --font-sans: 'Anuphan', ui-sans-serif, system-ui, sans-serif;
+}
 @theme inline {
   --color-wall: var(--bg);
   --color-lane: var(--column);
@@ -10,38 +20,95 @@
   --color-muted: var(--muted);
   --color-accent: var(--accent);
   --color-accent-strong: var(--accent-strong);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --shadow: 0 1px 0 var(--ink-1), 0 1px 3px var(--ink-1);
+  --shadow-lg: 0 2px 4px var(--ink-1), 0 10px 24px -6px var(--ink-2);
+  --shadow-xl: 0 2px 6px var(--ink-1), 0 18px 40px -10px var(--ink-3);
 }
 
-/* Kanb's "planning wall" colours */
 :root {
   --bg: #dde3ea; --column: #e9edf2; --surface: #ffffff; --surface-2: #f4f6f9; --border: #c5ced9;
-  --text: #1b2430; --muted: #566273; --accent: #2f5bd3; --accent-strong: #2449ad;
+  --text: #1b2430; --muted: #566273; --accent: #2f5bd3; --accent-strong: #2449ad; --accent-soft: #e3eafb;
+  --danger: #b92f2f;
+  --ink-1: rgb(27 36 48 / 0.08); --ink-2: rgb(27 36 48 / 0.14); --ink-3: rgb(27 36 48 / 0.22);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #10151c; --column: #141a22; --surface: #1f2834; --surface-2: #232d3a; --border: #334052;
-    --text: #e3e8ee; --muted: #95a1b1; --accent: #4870dc; --accent-strong: #3a5fc4;
+    --bg: #10151c; --column: #141a22; --surface: #1f2834; --surface-2: #27313f; --border: #334052;
+    --text: #e3e8ee; --muted: #9ba7b7; --accent: #4870dc; --accent-strong: #3a5fc4; --accent-soft: #273655;
+    --danger: #ff8b85;
+    --ink-1: rgb(0 0 0 / 0.3); --ink-2: rgb(0 0 0 / 0.4); --ink-3: rgb(0 0 0 / 0.55);
     color-scheme: dark;
   }
 }
 
-body { background: var(--bg); color: var(--text); }
-dialog { margin: auto; color: var(--text); background: var(--surface); }
-dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+/* the accent is dark enough for white text on buttons, too dark to be text itself on a dark surface */
+@media (prefers-color-scheme: dark) {
+  .text-accent { color: #9db6ff; }
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  /* Thai has tall vowel and tone marks; lines need a little more room */
+  line-height: 1.55;
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* quiet text links; in dark mode the button blue is too dim for text */
+@media (prefers-color-scheme: dark) { .underline { color: #a9c0ff; } }
+input[type='checkbox'], input[type='radio'], progress { accent-color: var(--accent); }
+
+/* iOS zooms into any field with text under 16px */
+@media (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']), select, textarea { font-size: 16px !important; }
+}
+
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent; }
 
 @utility btn {
-  @apply rounded-md border border-line bg-paper px-3 py-1.5 text-sm hover:bg-paper-2 disabled:opacity-50 cursor-pointer;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-paper px-3 py-1.5 text-sm hover:bg-paper-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
 }
 @utility btn-primary {
-  @apply rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-strong disabled:opacity-50 cursor-pointer;
+  @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-transparent bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-strong disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+}
+@utility btn-icon {
+  @apply inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-paper-2 hover:text-ink cursor-pointer disabled:opacity-40 disabled:pointer-events-none;
 }
 @utility field {
-  @apply w-full rounded-md border border-line bg-paper px-3 py-2 text-base outline-accent;
+  @apply w-full rounded-md border border-line bg-paper px-3 py-2 text-base placeholder:text-muted;
+}
+/* a sheet of paper on the wall */
+@utility sheet {
+  @apply rounded-xl border border-line bg-paper shadow;
 }
 
+/* dialogs sit in the middle; on a phone they rise from the bottom edge */
+dialog { margin: auto; color: var(--text); background: var(--surface); }
+dialog::backdrop { background: rgb(10 14 20 / 0.45); }
+dialog.modal { width: min(30rem, calc(100vw - 2rem)); max-height: min(46rem, calc(100dvh - 2rem)); }
+dialog.drawer { margin: 0 0 0 auto; width: min(26rem, 100vw); height: 100dvh; max-height: none; }
+@media (max-width: 639px) {
+  dialog.modal, dialog.drawer {
+    margin: auto 0 0; width: 100vw; max-width: none; height: auto; max-height: 88dvh;
+    border-radius: 1rem 1rem 0 0; padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+  }
+}
+
+/* menus use the popover layer, so no list or card can clip them */
+.menu { position: fixed; margin: 0; inset: auto; color: var(--text); background: var(--surface); }
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open], .menu:popover-open { animation: rise 0.14s ease-out; }
+  .toast { animation: rise 0.18s ease-out; }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+
 /* rendered Markdown */
-.note :where(h1, h2, h3) { font-weight: 600; margin: 0.8em 0 0.4em; }
+.note { overflow-wrap: anywhere; }
+.note :where(h1, h2, h3) { font-weight: 600; margin: 0.8em 0 0.4em; line-height: 1.3; }
 .note h1 { font-size: 1.5rem; }
 .note h2 { font-size: 1.25rem; }
 .note :where(p, ul, ol, pre, blockquote, table) { margin: 0.5em 0; }

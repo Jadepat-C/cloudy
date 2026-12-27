@@ -1,8 +1,10 @@
 // The private folder: encrypted and decrypted here. The key is held in memory only, so reloading the page locks it.
 import { useCallback, useEffect, useState, useSyncExternalStore, type FormEvent } from 'react'
-import { api, errorText, fail, size, when, type Me } from './api'
+import { api, day, errorText, fail, size, type Me } from './api'
 import { createKeys, decrypt, details, encrypt, hex, rewrap, sealName, unbase64, unlock, type FolderKey, type Keys } from './private-crypto'
-import { Card, Dialog } from './ui'
+import { Lock, Upload } from 'lucide-react'
+import { FileMark } from './FileMark'
+import { ask, Card, confirmAsk, Dialog, Empty } from './ui'
 
 const MAX = 1024 ** 3
 const IDLE = 15 * 60_000
@@ -281,29 +283,29 @@ function Folder({ me, keys, folderKey, listing, reload }: { me: Me; keys: Keys; 
       return tooBig.length ? `Left out, over 1 GB: ${tooBig.map((f) => f.name).join(', ')}` : 'Uploaded.'
     })
 
-  const rename = (entry: Entry) => {
-    const name = prompt('New name (a “/” makes a folder)', entry.details!.name)?.trim()
+  const rename = async (entry: Entry) => {
+    const name = (await ask('Rename', { value: entry.details!.name, label: 'New name', body: 'A “/” makes a folder.', action: 'Rename', stem: true }))?.trim()
     if (name) working(async () => (await api(`/private/${entry.id}`, { sealed: await sealName(folderKey, entry.details!.salt, name) }, 'PUT'), 'Renamed.'))
   }
 
-  const remove = (entry: Entry) => {
+  const remove = async (entry: Entry) => {
     const name = entry.details?.name ?? entry.name
-    if (confirm(`Move “${name}” to the trash?`)) working(async () => (await api('/trash', { path: `${listing.folder}/${entry.name}`, root: null }), 'Moved to the trash, still encrypted.'))
+    if (await confirmAsk(`Move “${name}” to the trash?`, { action: 'Move to trash' })) working(async () => (await api('/trash', { path: `${listing.folder}/${entry.name}`, root: null }), 'Moved to the trash, still encrypted.'))
   }
 
   return (
-    <div className="rounded-xl border border-line bg-paper shadow">
-      <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
-        <h2 className="flex-1 text-lg font-semibold">Private folder</h2>
+    <div className="sheet flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-14 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+        <h1 className="flex-1 text-xl font-semibold">Private folder</h1>
         <label className={`btn-primary ${busy ? 'pointer-events-none opacity-50' : ''}`}>
-          Upload
+          <Upload size={16} /> Upload
           <input type="file" multiple hidden onChange={(e) => (upload([...(e.target.files ?? [])]), (e.target.value = ''))} />
         </label>
         <button className="btn" onClick={() => setChanging(true)}>
           Passphrase
         </button>
         <button className="btn" disabled={busy} onClick={lockPrivate}>
-          Lock
+          <Lock size={15} /> Lock
         </button>
         <p className="w-full text-sm text-muted" role="status">
           {status || 'Encrypted on this device. A file may be up to 1 GB.'}
@@ -312,13 +314,16 @@ function Folder({ me, keys, folderKey, listing, reload }: { me: Me; keys: Keys; 
       {!entries ? (
         <p className="p-4 text-muted">Reading…</p>
       ) : entries.length === 0 ? (
-        <p className="p-4 text-center text-muted">Nothing here yet. A file that is already in Cloudy stays in its versions and trash after you upload it here.</p>
+        <Empty icon={Lock} title="Nothing here yet.">
+          Upload from this device. A file that is already elsewhere in Cloudy stays in its versions and trash until you delete those.
+        </Empty>
       ) : (
-        <ul>
+        <ul className="min-h-0 flex-1 overflow-auto">
           {entries.map((e) => (
-            <li key={e.id} className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-              <span className="min-w-0 flex-1 break-all">{e.details ? e.details.name : <span className="text-red-600">{e.name}: not encrypted, or damaged</span>}</span>
-              {e.details && <span className="text-sm text-muted">{when(e.details.modified)}</span>}
+            <li key={e.id} className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
+              <FileMark name={e.details?.name ?? ''} />
+              <span className="min-w-0 flex-1 basis-40 break-all">{e.details ? e.details.name : <span className="text-danger">{e.name}: not encrypted, or damaged</span>}</span>
+              {e.details && <span className="text-sm text-muted">{day(e.details.modified)}</span>}
               <span className="w-16 text-right text-sm text-muted">{size(e.details?.size ?? e.size)}</span>
               {e.details && (
                 <>
@@ -330,7 +335,7 @@ function Folder({ me, keys, folderKey, listing, reload }: { me: Me; keys: Keys; 
                   </button>
                 </>
               )}
-              <button className="btn text-red-600" disabled={busy} onClick={() => remove(e)}>
+              <button className="btn text-danger" disabled={busy} onClick={() => remove(e)}>
                 Delete
               </button>
             </li>

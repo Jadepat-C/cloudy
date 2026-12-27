@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { ArrowUp, Download } from 'lucide-react'
 import { api, ApiError, errorText, size } from './api'
+import { FileMark } from './FileMark'
 
 type Info = { locked: boolean; name: string; is_dir: boolean; size: number; upload_only: boolean }
 type Entry = { path: string; name: string; is_dir: boolean; size: number }
@@ -27,8 +29,10 @@ export function Public({ token }: { token: string }) {
   return (
     <main className="mx-auto flex min-h-dvh max-w-2xl flex-col justify-center gap-3 p-4">
       <div className="rounded-xl border border-line bg-paper p-5 shadow-lg">
-        <p className="text-sm text-muted">Cloudy</p>
-        {error && <p className="text-red-600">{error}</p>}
+        <p className="mb-4 flex items-center gap-2 font-semibold">
+          <img src="/icon.svg" alt="" className="size-6 rounded-md" /> Cloudy
+        </p>
+        {error && <p className="text-danger">{error}</p>}
         {info?.locked && (
           <form onSubmit={unlock} className="space-y-2">
             <h1 className="text-lg font-semibold">This link has a password</h1>
@@ -43,7 +47,8 @@ export function Public({ token }: { token: string }) {
               <Send token={token} />
             ) : (
               <>
-                <a className="btn-primary inline-block" href={`/api/public/${token}/content`} download>
+                <a className="btn-primary" href={`/api/public/${token}/content`} download>
+                  <Download size={16} />
                   {info.is_dir ? 'Download all as zip' : `Download (${size(info.size)})`}
                 </a>
                 {info.is_dir && <Browse token={token} />}
@@ -65,13 +70,13 @@ function Browse({ token }: { token: string }) {
       {dir && (
         <li>
           <button className="btn my-2" onClick={() => setDir(dir.split('/').slice(0, -1).join('/'))}>
-            Up
+            <ArrowUp size={15} /> Up
           </button>
         </li>
       )}
       {entries.map((n) => (
         <li key={n.path} className="flex items-center gap-2 border-b border-line py-2">
-          <span aria-hidden>{n.is_dir ? '📁' : '📄'}</span>
+          <FileMark name={n.name} folder={n.is_dir} />
           {n.is_dir ? (
             <button className="min-w-0 flex-1 cursor-pointer truncate text-left font-medium" onClick={() => setDir(n.path)}>
               {n.name}
@@ -108,7 +113,7 @@ function Send({ token }: { token: string }) {
         {sent.map((s, i) => (
           <li key={i} className="flex gap-2">
             <span className="min-w-0 flex-1 truncate">{s.name}</span>
-            <span className={s.state === 'Failed' ? 'text-red-600' : 'text-muted'}>{s.state}</span>
+            <span className={s.state === 'Failed' ? 'text-danger' : 'text-muted'}>{s.state}</span>
           </li>
         ))}
       </ul>

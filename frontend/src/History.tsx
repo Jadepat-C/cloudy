@@ -22,10 +22,10 @@ export function Activity({ node }: { node: string }) {
   useEffect(() => void api<Entry[]>(`/activity/${node}`).then(setEntries, (e) => setError(errorText(e))), [node])
   return (
     <>
-      <h3 className="mt-4 mb-1 font-medium">Activity</h3>
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      <h3 className="mt-5 mb-1 font-semibold">Activity</h3>
+      {error && <p className="text-sm text-danger">{error}</p>}
       {entries?.length === 0 && <p className="text-sm text-muted">Nothing recorded yet.</p>}
-      <ul className="max-h-48 overflow-auto text-sm">
+      <ul className="text-sm">
         {entries?.map((e, i) => (
           <li key={i} className="border-b border-line py-1.5 break-words">
             <span className="font-medium">{e.actor === 'server' ? 'On the server, someone' : e.actor}</span> {(words[e.action] ?? (() => e.action))(e)} {e.name}

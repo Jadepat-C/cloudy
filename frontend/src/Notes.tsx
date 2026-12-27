@@ -1,6 +1,8 @@
 import MarkdownIt from 'markdown-it'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, errorText, fail, hashFor, when, type Found } from './api'
+import { ChevronLeft, FolderOpen, NotebookPen, Plus } from 'lucide-react'
+import { api, day, errorText, fail, hashFor, type Found } from './api'
+import { ask, Empty, tell } from './ui'
 
 // no raw HTML, and markdown-it refuses javascript: and data: links by itself
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
@@ -9,23 +11,27 @@ export function Notes({ id }: { id: string }) {
   const [list, setList] = useState<Found[] | null>(null)
   const load = useCallback(() => void api<Found[]>('/notes').then(setList, fail), [])
   useEffect(load, [load, id])
-  const create = () => {
-    const name = prompt('Name of the note')?.trim()
+  const create = async () => {
+    const name = (await ask('New note', { label: 'Name of the note', action: 'Create' }))?.trim()
     if (name) api<{ id: string }>('/notes', { name }).then((r) => (location.hash = `#/notes/${r.id}`), fail)
   }
   return (
     <div className="flex min-h-0 flex-1 gap-3">
-      <aside className={`${id ? 'hidden md:flex' : 'flex'} w-full flex-col rounded-xl border border-line bg-paper shadow md:w-64`}>
+      <aside className={`${id ? 'hidden md:flex' : 'flex'} sheet w-full shrink-0 flex-col md:w-64`}>
         <button className="btn-primary m-2" onClick={create}>
-          New note
+          <Plus size={16} /> New note
         </button>
         <ul className="min-h-0 flex-1 overflow-auto">
-          {list?.length === 0 && <p className="p-4 text-center text-sm text-muted">No notes yet. Any .md file shows up here.</p>}
+          {list?.length === 0 && (
+            <Empty icon={NotebookPen} title="No notes yet.">
+              Any .md file shows up here.
+            </Empty>
+          )}
           {list?.map((n) => (
             <li key={n.id}>
-              <a href={`#/notes/${n.id}`} className={`block border-b border-line px-3 py-2 ${n.id === id ? 'bg-paper-2' : 'hover:bg-paper-2'}`}>
+              <a href={`#/notes/${n.id}`} className={`block border-b border-line px-3 py-2 ${n.id === id ? 'bg-accent-soft font-medium' : 'hover:bg-paper-2'}`}>
                 <span className="block truncate">{n.name.replace(/\.md$/i, '')}</span>
-                <span className="text-xs text-muted">{when(n.modified)}</span>
+                <span className="text-xs text-muted">{day(n.modified)}</span>
               </a>
             </li>
           ))}
@@ -34,7 +40,7 @@ export function Notes({ id }: { id: string }) {
       {id ? (
         <Note key={id} id={id} where={list?.find((n) => n.id === id)} onSaved={load} />
       ) : (
-        <div className="hidden flex-1 items-center justify-center rounded-xl border border-line bg-paper text-muted shadow md:flex">Choose a note</div>
+        <div className="sheet hidden flex-1 items-center justify-center text-muted md:flex">Choose a note</div>
       )}
     </div>
   )
@@ -78,7 +84,7 @@ function Note({ id, where, onSaved }: { id: string; where?: Found; onSaved: () =
       .then((r) => {
         saved.current = { text: sending, rev: r.rev }
         if (r.conflict) {
-          alert(`This note was changed somewhere else meanwhile. Your text is kept as “${r.name}”, which opens now.`)
+          tell(`This note was changed somewhere else meanwhile. Your text is kept as “${r.name}”, which is open now.`, { bad: true })
           location.hash = `#/notes/${r.id}`
         } else setStatus('Saved')
         onSaved()
@@ -125,17 +131,17 @@ function Note({ id, where, onSaved }: { id: string; where?: Found; onSaved: () =
           if (latest.current === saved.current.text) return
           await new Promise((r) => setTimeout(r, 3000))
         }
-        prompt('A note could not be saved. Copy its text to keep it:', latest.current)
+        ask('A note could not be saved', { value: latest.current, label: 'Text of the note', body: 'Copy the text to keep it.', long: true, action: 'Done' })
       })()
     }
   }, [save])
 
   const html = useMemo(() => (preview || (note && !note.writable) ? markdown.render(text) : ''), [preview, note, text])
   return (
-    <section className="flex min-w-0 flex-1 flex-col rounded-xl border border-line bg-paper shadow">
-      <div className="flex items-center gap-2 border-b border-line p-2">
-        <a className="btn md:hidden" href="#/notes">
-          ‹
+    <section className="sheet flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-14 items-center gap-2 border-b border-line px-3">
+        <a className="btn-icon md:hidden" href="#/notes" aria-label="All notes">
+          <ChevronLeft size={18} />
         </a>
         <h2 className="min-w-0 flex-1 truncate font-semibold">{note?.name.replace(/\.md$/i, '')}</h2>
         <span className="text-xs text-muted" role="status">
@@ -143,7 +149,7 @@ function Note({ id, where, onSaved }: { id: string; where?: Found; onSaved: () =
         </span>
         {where && (
           <a className="btn" href={hashFor(where.root, where.path.split('/').slice(0, -1).join('/'))}>
-            Folder
+            <FolderOpen size={15} /> Folder
           </a>
         )}
         {note?.writable && (
@@ -155,9 +161,11 @@ function Note({ id, where, onSaved }: { id: string; where?: Found; onSaved: () =
       {!note ? (
         <p className="p-4 text-muted">{status || 'Loading…'}</p>
       ) : preview || !note.writable ? (
-        <div className="note min-h-0 flex-1 overflow-auto p-4" dangerouslySetInnerHTML={{ __html: html }} />
+        <div className="min-h-0 flex-1 overflow-auto p-5">
+          <div className="note mx-auto max-w-[68ch]" dangerouslySetInnerHTML={{ __html: html }} />
+        </div>
       ) : (
-        <textarea className="min-h-0 flex-1 resize-none bg-transparent p-4 font-mono text-sm outline-none" aria-label="Note text" value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+        <textarea className="mx-auto min-h-0 w-full max-w-[72ch] flex-1 resize-none bg-transparent p-5 leading-relaxed focus-visible:outline-none" aria-label="Note text" value={text} onChange={(e) => setText(e.target.value)} autoFocus />
       )}
     </section>
   )

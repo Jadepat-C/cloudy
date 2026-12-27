@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, fail, type Perm } from './api'
 import type { Role } from './Sharing'
-import { Card, useAction } from './ui'
+import { Card, useAction, confirmAsk } from './ui'
 
 const RIGHTS: [Perm, string][] = [
   ['download', 'Download'],
@@ -40,7 +40,7 @@ export function Roles() {
             <button className="btn" onClick={() => setForm(r)}>
               Edit
             </button>
-            <button className="btn" onClick={() => confirm(`Delete the role ${r.name}? People who have it keep their access.`) && run(async () => (await api(`/admin/roles/${r.id}`, undefined, 'DELETE'), load(), 'Deleted.'))}>
+            <button className="btn" onClick={async () => (await confirmAsk(`Delete the role ${r.name}?`, { body: 'People who have it keep their access.', action: 'Delete', danger: true })) && run(async () => (await api(`/admin/roles/${r.id}`, undefined, 'DELETE'), load(), 'Deleted.'))}>
               Delete
             </button>
           </li>

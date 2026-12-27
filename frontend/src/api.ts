@@ -1,3 +1,4 @@
+import { tell } from './ui'
 export class ApiError extends Error {
   code: string
   constructor(code: string) {
@@ -76,7 +77,7 @@ const messages: Record<string, string> = {
 }
 export const codeText = (code: string) => messages[code] ?? `Something went wrong (${code}).`
 export const errorText = (e: unknown) => (e instanceof ApiError ? codeText(e.code) : 'Something went wrong.')
-export const fail = (e: unknown) => alert(errorText(e))
+export const fail = (e: unknown) => tell(errorText(e), { bad: true })
 
 export type Node = { id: string; path: string; name: string; is_dir: boolean; size: number; modified: number; favourite?: boolean; tags?: string[]; thumb?: boolean }
 export type Found = Node & { root: string | null; download: boolean; snippet?: string | null }
@@ -118,6 +119,16 @@ export function size(n: number) {
   return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`
 }
 export const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+/** For lists: the time today, otherwise just the day. */
+export function day(ms: number) {
+  const d = new Date(ms)
+  const now = new Date()
+  const days = Math.round((new Date(now.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86_400_000)
+  const time = d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  if (days === 0) return `Today ${time}`
+  if (days === 1) return `Yesterday ${time}`
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() !== now.getFullYear() && { year: 'numeric' }) })
+}
 
 /** `root` is a shared item's id; null is one's own folder. */
 export const query = (root: string | null, path: string) => `${root ? `root=${root}&` : ''}path=${encodeURIComponent(path)}`

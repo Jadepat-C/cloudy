@@ -43,7 +43,7 @@ export function GoogleImport({ admin }: { admin: boolean }) {
           <p>
             {p.running ? 'Working' : 'Finished'}: {p.copied} copied, {p.already_there} already here, of {p.found} files.
           </p>
-          <ul className="max-h-48 overflow-auto text-red-600">
+          <ul className="max-h-48 overflow-auto text-danger">
             {p.problems.map((t, i) => (
               <li key={i}>{t}</li>
             ))}

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import { ArrowUp } from 'lucide-react'
 import { api, errorText, query, type Listing, type Shared } from './api'
+import { FileMark } from './FileMark'
 import { Dialog } from './ui'
 
 type At = { root: string | null; path: string; name: string }
@@ -39,7 +41,7 @@ export function FolderPicker({ title, onPick, onClose, error }: { title: string;
     <Dialog title={title} onClose={onClose}>
       <div className="mb-2 flex items-center gap-2">
         <button className="btn" onClick={up} disabled={!at.root && !at.path}>
-          Up
+          <ArrowUp size={15} /> Up
         </button>
         <span className="min-w-0 flex-1 truncate font-medium">{at.name}</span>
       </div>
@@ -47,13 +49,14 @@ export function FolderPicker({ title, onPick, onClose, error }: { title: string;
         {folders.length === 0 && <li className="p-3 text-sm text-muted">No folders in here.</li>}
         {folders.map((f) => (
           <li key={`${f.root}:${f.path}`}>
-            <button className="w-full cursor-pointer truncate px-3 py-2 text-left hover:bg-paper-2" onClick={() => setAt(f)}>
-              📁 {f.name}
+            <button className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-paper-2" onClick={() => setAt(f)}>
+              <FileMark name={f.name} folder />
+              <span className="truncate">{f.name}</span>
             </button>
           </li>
         ))}
       </ul>
-      {(problem || error) && <p className="mt-2 text-sm text-red-600">{problem || error}</p>}
+      {(problem || error) && <p className="mt-2 text-sm text-danger">{problem || error}</p>}
       <button className="btn-primary mt-3 w-full" onClick={() => onPick(at.root, at.path)}>
         Move here
       </button>
