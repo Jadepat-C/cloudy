@@ -1,0 +1,87 @@
+# Cloudy + PostgreSQL.
+#
+#   cd deploy && ./setup.sh            # writes .env and creates the data folders
+#   docker compose up -d --build
+#   open the site and enter the setup code to create the first admin
+#
+# The app listens on 127.0.0.1 only, for a reverse proxy with HTTPS on the same machine.
+
+name: cloudy
+
+services:
+  app:
+    build:
+      context: ..
+    image: cloudy:local
+    # files on disk belong to this user
+    user: "${PUID:?set PUID in .env}:${PGID:?set PGID in .env}"
+    environment:
+      DATABASE_URL: postgres://cloudy:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/cloudy
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:?set PUBLIC_ORIGIN in .env}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      SETUP_CODE: ${SETUP_CODE:-}
+      KEEP_VERSIONS: ${KEEP_VERSIONS:-10}
+      TRASH_DAYS: ${TRASH_DAYS:-30}
+      # document editing (docs/OFFICE.md); empty = off
+      ONLYOFFICE_URL: ${ONLYOFFICE_URL:-}
+      ONLYOFFICE_INTERNAL_URL: ${ONLYOFFICE_INTERNAL_URL:-http://onlyoffice}
+      ONLYOFFICE_CLOUDY_URL: ${ONLYOFFICE_CLOUDY_URL:-http://app:8090}
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
+      ONLYOFFICE_JWT_HEADER: ${ONLYOFFICE_JWT_HEADER:-Authorization}
+      # email notifications; empty = off
+      SMTP_URL: ${SMTP_URL:-}
+      SMTP_FROM: ${SMTP_FROM:-Cloudy <cloudy@localhost>}
+    volumes:
+      # everything lives on this one mount. On SELinux systems label it once yourself; ":Z" here would relabel
+      # every file on each start.
+      - ${CLOUDY_DATA:?set CLOUDY_DATA in .env}:/data
+    ports:
+      - "${CLOUDY_BIND:-127.0.0.1:8090}:8090"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: &logging
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # optional: COMPOSE_PROFILES=office in .env. Large: about 4 GB of disk and 1-2 GB of memory.
+  onlyoffice:
+    profiles: [office]
+    image: onlyoffice/documentserver:10.0
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-}
+      # it fetches documents from the app over this compose network
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+    volumes:
+      # documents it gave up handing back are kept here for Cloudy to collect. Saves still being retried are only in
+      # memory: a restart loses those (docs/OFFICE.md)
+      - onlyoffice:/var/lib/onlyoffice
+      # keep trying to save for about an hour if Cloudy is down
+      - ./onlyoffice.json:/etc/onlyoffice/documentserver/local-production-linux.json:ro,z
+    ports:
+      - "${ONLYOFFICE_BIND:-127.0.0.1:8088}:80"
+    restart: unless-stopped
+    logging: *logging
+
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: cloudy
+      POSTGRES_DB: cloudy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ${CLOUDY_DB:-./db}:/var/lib/postgresql:Z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudy -d cloudy"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  onlyoffice:

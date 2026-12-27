@@ -1,0 +1,41 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --color-wall: var(--bg);
+  --color-lane: var(--column);
+  --color-paper: var(--surface);
+  --color-paper-2: var(--surface-2);
+  --color-line: var(--border);
+  --color-ink: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+}
+
+/* Kanb's "planning wall" colours */
+:root {
+  --bg: #dde3ea; --column: #e9edf2; --surface: #ffffff; --surface-2: #f4f6f9; --border: #c5ced9;
+  --text: #1b2430; --muted: #566273; --accent: #2f5bd3; --accent-strong: #2449ad;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #10151c; --column: #141a22; --surface: #1f2834; --surface-2: #232d3a; --border: #334052;
+    --text: #e3e8ee; --muted: #95a1b1; --accent: #4870dc; --accent-strong: #3a5fc4;
+    color-scheme: dark;
+  }
+}
+
+body { background: var(--bg); color: var(--text); }
+dialog { margin: auto; color: var(--text); background: var(--surface); }
+dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+
+@utility btn {
+  @apply rounded-md border border-line bg-paper px-3 py-1.5 text-sm hover:bg-paper-2 disabled:opacity-50 cursor-pointer;
+}
+@utility btn-primary {
+  @apply rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-strong disabled:opacity-50 cursor-pointer;
+}
+@utility field {
+  @apply w-full rounded-md border border-line bg-paper px-3 py-2 text-base outline-accent;
+}

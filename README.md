@@ -1,0 +1,54 @@
+# Cloudy
+
+Self-hosted file storage and collaboration. Your files stay ordinary files on disk.
+
+Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md).
+
+## Works now
+- Accounts (by the admin, by invite or open sign-up), two-factor sign-in with recovery codes
+- Upload of files and folders (resumable), download (folders as zip), rename, move, versions, trash
+- Files added or edited directly on the server are picked up
+- Sharing with people and groups, team folders, public links (password, expiry, upload-only), size limits
+- Favourites and tags
+- WebDAV, installable web app
+- [Editing documents, spreadsheets and presentations together](docs/OFFICE.md) with OnlyOffice (optional)
+- Activity history per file, notifications in the app and by email
+- [Import from Nextcloud](docs/IMPORT.md)
+
+## Install
+Needs Docker, and a reverse proxy with HTTPS in front.
+
+    cd deploy
+    ./setup.sh
+    docker compose up -d --build
+
+The app listens on `127.0.0.1:8090`. Open your address and enter the setup code to create the first account.
+
+- **Reverse proxy:** allow large request bodies and don't buffer them (nginx: `client_max_body_size 0;`,
+  `proxy_request_buffering off;`), and pass `X-Forwarded-For`.
+- **SELinux:** label the data folder once: `chcon -Rt container_file_t <folder>`.
+- **Very many folders:** each one is watched. If the log complains, raise `fs.inotify.max_user_watches` on the host.
+- **Back up** the data folder, the database and `deploy/.env` (without `SECRET_KEY`, two-factor sign-in is lost).
+- Lost two-factor device and codes: `docker compose run --rm app reset2fa --username <name>`.
+
+## Connect as a drive (WebDAV)
+Address `https://your.address/dav/`, your username, and an app password made on the Account page.
+
+- Windows' built-in client needs HTTPS and refuses large files (its default limit is about 50 MB, at most 4 GB).
+  Use the browser or [rclone](https://rclone.org) for those.
+- rclone: choose type `webdav`, vendor `owncloud`, so file dates are kept.
+
+## Data folder
+`files/<username>/` holds people's files, `files/Shared/<name>/` team folders. `.cloudy/` holds versions, trash and
+uploads in progress. Keep both on one mount. Edits made on the server can be undone only on filesystems with reflinks
+(btrfs, XFS).
+
+## Development
+Needs Docker, Rust and Node. `dev/run.sh` builds and runs on http://localhost:8090; the setup code is in the log.
+
+    docker compose -f dev/compose.yaml up -d
+    cargo test --manifest-path backend/Cargo.toml    # on btrfs or XFS
+    cargo build --manifest-path backend/Cargo.toml && python3 tests/e2e.py
+
+## Licence
+AGPL-3.0-or-later

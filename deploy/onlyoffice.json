@@ -1,0 +1,11 @@
+{
+  "services": {
+    "CoAuthoring": {
+      "callbackBackoffOptions": {
+        "retries": 13,
+        "timeout": { "factor": 2, "minTimeout": 1000, "maxTimeout": 600000, "randomize": false },
+        "httpStatus": "429,500-599"
+      }
+    }
+  }
+}

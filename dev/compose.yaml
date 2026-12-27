@@ -1,0 +1,17 @@
+# Development dependencies only (the app runs on the host with `cargo run` / `npm run dev`).
+name: cloudy-dev
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: cloudy
+      POSTGRES_PASSWORD: cloudy
+      POSTGRES_DB: cloudy
+    ports: ["127.0.0.1:55433:5432"]
+    volumes: [db:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloudy -d cloudy"]
+      interval: 3s
+      retries: 20
+volumes:
+  db:

@@ -1,0 +1,8 @@
+# Used only while importing from Nextcloud: see docs/IMPORT.md.
+services:
+  app:
+    group_add: ["${NEXTCLOUD_GID:-33}"]
+    # so that Nextcloud's files don't have to be relabelled on SELinux systems
+    security_opt: ["label=disable"]
+    volumes:
+      - ${NEXTCLOUD_DATA:?set NEXTCLOUD_DATA to Nextcloud's data folder}:/source:ro

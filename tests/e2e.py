@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+"""End-to-end check against a real server on a throwaway database. Needs dev/compose.yaml up and `cargo build`.
+Usage: python3 tests/e2e.py [big-upload-size-in-MB]"""
+import base64, hashlib, http.client, http.server, io, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, hmac, struct, zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PORT, ORIGIN, DB = 8091, "http://localhost:8091", "cloudy_e2e"
+BIG = int(sys.argv[1]) if len(sys.argv) > 1 else 256
+fails = []
+
+# stand-ins for the document server (it serves "edited" files) and a mail server
+DS_SECRET = "e2e-document-server-secret-0123456789"
+edited, mails = {}, []
+commanded = []
+forgotten, live = {}, set()  # documents the server kept aside, and keys someone has open
+
+class Edited(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = edited.get(self.path)
+        self.send_response(200 if body is not None else 404)
+        self.send_header("Content-Length", str(len(body or b"")))
+        self.end_headers()
+        self.wfile.write(body or b"")
+    def do_POST(self):
+        r = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        key = r.get("key")
+        if key: commanded.append(key)
+        answer = {"error": 0}
+        if r["c"] == "forcesave": answer = {"error": 4 if key in live else 1}
+        elif r["c"] == "getForgottenList": answer["keys"] = list(forgotten)
+        elif r["c"] == "getForgotten": answer["url"] = forgotten[key]
+        elif r["c"] == "deleteForgotten": forgotten.pop(key, None)
+        body = json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+
+def mail_server(s):
+    while True:
+        c, _ = s.accept()
+        f = c.makefile("rwb")
+        say = lambda t: (f.write(t.encode() + b"\r\n"), f.flush())
+        say("220 hi")
+        for line in f:
+            word = line[:4].upper()
+            if word == b"DATA":
+                say("354 go")
+                body = b""
+                for l in f:
+                    if l == b".\r\n": break
+                    body += l
+                mails.append(body.decode("utf-8", "replace"))
+                say("250 ok")
+            elif word == b"QUIT": say("221 bye"); break
+            else: say("250 ok")
+        c.close()
+
+_ds = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Edited)
+DS = f"http://127.0.0.1:{_ds.server_port}"
+threading.Thread(target=_ds.serve_forever, daemon=True).start()
+_smtp = socket.create_server(("127.0.0.1", 0))
+SMTP = _smtp.getsockname()[1]
+threading.Thread(target=mail_server, args=(_smtp,), daemon=True).start()
+
+def check(name, ok, detail=""):
+    print(("ok   " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
+    if not ok: fails.append(name)
+
+def psql(sql):
+    subprocess.run(["docker", "compose", "-f", f"{ROOT}/dev/compose.yaml", "exec", "-T", "db", "psql", "-qU", "cloudy", "-d", "cloudy", "-c", sql], check=True, stdout=subprocess.DEVNULL)
+
+def start(data):
+    env = dict(os.environ, DATABASE_URL=f"postgres://cloudy:cloudy@127.0.0.1:55433/{DB}", DATA_DIR=data, BIND_ADDR=f"127.0.0.1:{PORT}",
+               PUBLIC_ORIGIN=ORIGIN, SETUP_CODE="e2e-code", SECRET_KEY="11" * 32, RUST_LOG="cloudy=warn",
+               ONLYOFFICE_URL=DS, ONLYOFFICE_JWT_SECRET=DS_SECRET, SMTP_URL=f"smtp://127.0.0.1:{SMTP}", SMTP_FROM="Cloudy <cloudy@example.test>")
+    p = subprocess.Popen([f"{ROOT}/backend/target/debug/cloudy", "serve"], env=env)
+    for _ in range(12000):
+        try:
+            if req("GET", "/api/health")[0] == 200: return p
+        except OSError: time.sleep(0.05)
+    raise SystemExit("server did not start")
+
+def req(method, path, body=None, cookie=None, headers=None, origin=ORIGIN):
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=120)
+    h = dict(headers or {})
+    if origin: h["Origin"] = origin
+    if cookie: h["Cookie"] = cookie
+    if isinstance(body, dict):
+        body = json.dumps(body); h["Content-Type"] = "application/json"
+    c.request(method, path, body, h)
+    r = c.getresponse()
+    data = r.read(); c.close()
+    return r.status, data, {k.lower(): v for k, v in r.getheaders()}
+
+def session(path, body):
+    s, d, h = req("POST", path, body)
+    assert s == 200, (s, d)
+    return h["set-cookie"].split(";")[0]
+
+def listing(cookie, d=""):
+    return json.loads(req("GET", f"/api/files?path={d}", cookie=cookie)[1])["entries"]
+
+def create(cookie, path, length, root=None):
+    meta = "path " + base64.b64encode(path.encode()).decode()
+    if root: meta += ",root " + base64.b64encode(root.encode()).decode()
+    s, d, h = req("POST", "/api/uploads", cookie=cookie, headers={"Upload-Length": str(length), "Upload-Metadata": meta, "Tus-Resumable": "1.0.0"})
+    return s, h.get("location")
+
+def send(cookie, loc, offset, data):
+    return req("PATCH", loc, data, cookie, {"Upload-Offset": str(offset), "Content-Type": "application/offset+octet-stream", "Tus-Resumable": "1.0.0"})
+
+def upload(cookie, path, data):
+    s, loc = create(cookie, path, len(data))
+    assert s == 201, s
+    if data: assert send(cookie, loc, 0, data)[0] == 204
+
+def code(secret):
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    h = hmac.new(key, struct.pack(">Q", int(time.time()) // 30), "sha1").digest()
+    o = h[-1] & 15
+    return f"{(struct.unpack('>I', h[o:o+4])[0] & 0x7fffffff) % 1000000:06d}"
+
+def wait(pred, seconds=20):
+    end = time.time() + seconds
+    while time.time() < end:
+        if pred(): return True
+        time.sleep(0.25)
+    return False
+
+def post(cookie, path, body=None, method="POST"):
+    s, d, _ = req(method, path, {} if body is None else body, cookie)
+    try: return s, json.loads(d)
+    except ValueError: return s, d
+
+def get(cookie, path):
+    s, d, _ = req("GET", path, cookie=cookie)
+    try: return s, json.loads(d)
+    except ValueError: return s, d
+
+def person(admin, name):
+    assert post(admin, "/api/admin/users", {"username": name, "password": "password-" + name})[0] == 200
+    return session("/api/login", {"username": name, "password": "password-" + name})
+
+def node_id(cookie, folder, name):
+    return next(n["id"] for n in listing(cookie, folder) if n["name"] == name)
+
+def jwt(claims, secret=DS_SECRET, alg="HS256"):
+    part = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+    body = part(json.dumps({"alg": alg, "typ": "JWT"}).encode()) + "." + part(json.dumps(claims).encode())
+    return body + "." + part(hmac.new(secret.encode(), body.encode(), hashlib.sha256).digest())
+
+def as_server(payload, **kw):
+    return {"Authorization": "Bearer " + jwt({"payload": payload, "exp": int(time.time()) + 60}, **kw)}
+
+def docx(text):
+    z = io.BytesIO()
+    with zipfile.ZipFile(z, "w") as f: f.writestr("word/document.xml", text)
+    return z.getvalue()
+
+def report(key, status, users, content=None, headers=None):
+    data = {"key": key, "status": status, "users": users}
+    if content is not None:
+        edited["/out/" + key] = content
+        data["url"] = f"{DS}/out/{key}"
+    s, body, _ = req("POST", f"/office/callback/{key}", data, headers=headers if headers is not None else as_server(data), origin=None)
+    return s, json.loads(body)
+
+def recovery(alice, restart):
+    """What the document server could not hand over is collected when Cloudy starts."""
+    opened = {}
+    for name in ["Lost", "Busy"]:
+        made = post(alice, "/api/office/new", {"path": "", "name": name, "kind": "docx"})[1]
+        cfg = get(alice, f"/api/office/{made['id']}")[1]["config"]
+        key = cfg["document"]["key"]
+        edited["/out/" + key] = docx(name + " recovered")
+        forgotten[key] = f"{DS}/out/{key}"
+        opened[name] = (made["id"], key, cfg["editorConfig"]["user"]["id"])
+    live.add(opened["Busy"][1])
+    forgotten["another-apps-key"] = f"{DS}/out/none"
+    restart()
+    read = lambda n: zipfile.ZipFile(f"{data}/files/alice/{n}.docx").read("word/document.xml")
+    check("a forgotten save is stored", wait(lambda: b"Lost recovered" in read("Lost")) and wait(lambda: opened["Lost"][1] not in forgotten))
+    check("an open document is left to save itself", opened["Busy"][1] in forgotten and b"recovered" not in read("Busy"))
+    check("another app's documents get no commands", "another-apps-key" not in commanded and "another-apps-key" in forgotten)
+    node, key, user = opened["Lost"]
+    check("its old key is not handed out again", get(alice, f"/api/office/{node}")[1]["config"]["document"]["key"] != key)
+    check("a late save with it still lands, beside the file", report(key, 2, [user], docx("late"))[1] == {"error": 0}
+          and b"Lost recovered" in read("Lost") and any(n.startswith("Lost (conflict") for n in os.listdir(f"{data}/files/alice")))
+    node, key, user = opened["Busy"]
+    check("the open one saves as usual", report(key, 2, [user], docx("Busy typed"))[1] == {"error": 0} and b"Busy typed" in read("Busy"))
+    forgotten.clear(); live.clear()
+
+def office_and_news(alice):
+    ed, com, look, out = (person(alice, n) for n in ["oed", "ocom", "olook", "oout"])
+    check("set an email address", post(ed, "/api/me/email", {"email": "ed@example.test", "notify": True})[0] == 200
+          and post(ed, "/api/me/email", {"email": "a@b\r\nBcc: x@y", "notify": True})[0] == 400)
+    post(alice, "/api/folders", {"path": "office"}); folder = node_id(alice, "", "office")
+    s, made = post(alice, "/api/office/new", {"path": "office", "name": "Plan", "kind": "docx"})
+    disk = f"{data}/files/alice/office/Plan.docx"
+    check("new document", s == 200 and zipfile.is_zipfile(disk))
+    doc = made["id"]
+    for name, perms in [("oed", ["read", "download", "comment", "write"]), ("ocom", ["read", "download", "comment"]), ("olook", ["read"])]:
+        post(alice, f"/api/nodes/{folder}/shares", {"user": name, "perms": perms})
+    check("sharing notifies", [i["kind"] for i in get(ed, "/api/notifications")[1]["items"]] == ["shared"] and wait(lambda: any("To: ed@example.test" in m for m in mails)))
+
+    open_as = lambda who: get(who, f"/api/office/{doc}")
+    s, o = open_as(alice); cfg = o["config"]; key = cfg["document"]["key"]
+    head, claims, signature = cfg["token"].split(".")
+    good = base64.urlsafe_b64encode(hmac.new(DS_SECRET.encode(), f"{head}.{claims}".encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+    check("editor configuration is signed", s == 200 and signature == good and json.loads(base64.urlsafe_b64decode(claims + "=="))["document"]["key"] == key)
+    check("everyone editing shares a session", open_as(ed)[1]["config"]["document"]["key"] == key)
+    c = open_as(com)[1]["config"]
+    check("comment role comments only", c["editorConfig"]["mode"] == "edit" and c["document"]["permissions"]["comment"] and not c["document"]["permissions"]["edit"])
+    v = open_as(look)[1]["config"]
+    check("view-only is view-only", v["editorConfig"]["mode"] == "view" and not v["document"]["permissions"]["download"])
+    check("no access, no editor", open_as(out)[0] == 404)
+    check("comment role can't write otherwise", post(com, "/api/trash", {"root": folder, "path": "Plan.docx"})[0] == 403)
+
+    url = cfg["document"]["url"].replace(ORIGIN, "")
+    fetch = lambda headers: req("GET", url, headers=headers, origin=None)
+    check("the file address alone gives nothing", fetch({})[0] == 403)
+    check("nor with the browser's token", fetch({"Authorization": "Bearer " + cfg["token"]})[0] == 403)
+    check("nor signed with another secret", fetch(as_server({"url": cfg["document"]["url"]}, secret="x" * 40))[0] == 403)
+    check("nor with alg none", fetch(as_server({"url": cfg["document"]["url"]}, alg="none"))[0] == 403)
+    check("nor with a signature for another file", fetch(as_server({"url": f"{ORIGIN}/office/file/other"}))[0] == 403)
+    check("the document server gets the file", fetch(as_server({"url": cfg["document"]["url"]}))[1] == open(disk, "rb").read())
+
+    uid = lambda who: open_as(who)[1]["config"]["editorConfig"]["user"]["id"]
+    editor_id = uid(ed)
+    check("callback needs the server's signature", report(key, 2, [editor_id], docx("x"), headers={})[0] == 403
+          and report(key, 2, [editor_id], docx("x"), headers={"Authorization": "Bearer " + cfg["token"]})[0] == 403)
+    check("closing unchanged keeps the session", report(key, 4, [])[1] == {"error": 0} and open_as(alice)[1]["config"]["document"]["key"] == key)
+    psql_e2e = lambda sql: subprocess.run(["docker", "compose", "-f", f"{ROOT}/dev/compose.yaml", "exec", "-T", "db", "psql", "-qU", "cloudy", "-d", DB, "-c", sql], check=True, stdout=subprocess.DEVNULL)
+    psql_e2e("ALTER TABLE office_sessions RENAME TO office_sessions_away")
+    s, r = report(key, 6, [editor_id], docx("first save"))
+    psql_e2e("ALTER TABLE office_sessions_away RENAME TO office_sessions")
+    check("a passing failure asks to be retried", s == 503 and r == {"error": 1})
+    s, r = report(key, 6, [editor_id], docx("first save"))
+    check("save while open", r == {"error": 0} and b"first save" in zipfile.ZipFile(disk).read("word/document.xml"))
+    check("the session goes on", open_as(alice)[1]["config"]["document"]["key"] == key)
+    s, r = report(key, 6, [editor_id], docx("second save"))
+    s, r2 = report(key, 2, [editor_id], docx("final"))
+    check("save on closing", r == {"error": 0} and r2 == {"error": 0} and zipfile.ZipFile(disk).read("word/document.xml") == b"final")
+    check("one version per session", len(get(alice, f"/api/versions/{doc}")[1]) == 1)
+    check("a closed session can't save again", report(key, 2, [editor_id], docx("replay")) == (200, {"error": 1}))
+
+    key = open_as(ed)[1]["config"]["document"]["key"]
+    check("an error page is not saved as a document", report(key, 2, [editor_id], b"<html>oops</html>")[1] == {"error": 1}
+          and zipfile.ZipFile(disk).read("word/document.xml") == b"final")
+    with open(disk, "wb") as f: f.write(docx("changed in the shell"))
+    check("outside change: conflict copy", report(key, 2, [editor_id], docx("from the editor"))[1] == {"error": 0}
+          and zipfile.ZipFile(disk).read("word/document.xml") == b"changed in the shell")
+    copies = [n for n in os.listdir(f"{data}/files/alice/office") if "(conflict" in n]
+    check("...beside the original", len(copies) == 1 and zipfile.ZipFile(f"{data}/files/alice/office/{copies[0]}").read("word/document.xml") == b"from the editor")
+
+    copies = lambda: sorted(n for n in os.listdir(f"{data}/files/alice/office") if "(conflict" in n)
+    before = copies()
+    key = open_as(ed)[1]["config"]["document"]["key"]
+    with open(disk, "wb") as f: f.write(docx("changed in the shell again"))
+    report(key, 6, [editor_id], docx("minute one")); report(key, 6, [editor_id], docx("minute two"))
+    new = [n for n in copies() if n not in before]
+    check("repeated saves after an outside change: one copy", len(new) == 1 and zipfile.ZipFile(f"{data}/files/alice/office/{new[0]}").read("word/document.xml") == b"minute two", str(new))
+    report(key, 2, [editor_id], docx("minute three"))
+    check("...and closing updates that copy", [n for n in copies() if n not in before] == new and zipfile.ZipFile(f"{data}/files/alice/office/{new[0]}").read("word/document.xml") == b"minute three"
+          and zipfile.ZipFile(disk).read("word/document.xml") == b"changed in the shell again")
+    check("one activity line per spell of editing", sum(a["actor"] == "oed" and a["action"] == "edited" for a in get(alice, f"/api/activity/{doc}")[1]) == 1)
+
+    time.sleep(3)  # let the watcher record the shell edit
+    key = open_as(ed)[1]["config"]["document"]["key"]
+    post(alice, "/api/move", {"from": "office/Plan.docx", "to": "office/Renamed.docx"})
+    disk = f"{data}/files/alice/office/Renamed.docx"
+    check("renamed while open: saved to the new name", report(key, 2, [editor_id], docx("after rename"))[1] == {"error": 0}
+          and zipfile.ZipFile(disk).read("word/document.xml") == b"after rename")
+    key = open_as(ed)[1]["config"]["document"]["key"]
+    post(alice, "/api/trash", {"path": "office/Renamed.docx"})
+    check("deleted while open: the work is kept", report(key, 2, [editor_id], docx("orphan"))[1] == {"error": 0} and not os.path.exists(disk))
+    item = next(t for t in get(alice, "/api/trash")[1] if t["name"] == "Renamed.docx")
+    post(alice, f"/api/trash/{item['id']}/restore")
+
+    key = open_as(ed)[1]["config"]["document"]["key"]
+    grant = next(g for g in get(alice, f"/api/nodes/{folder}/shares")[1]["grants"] if g["user"] == "oed")
+    req("DELETE", f"/api/grants/{grant['id']}", cookie=alice)
+    check("access removed while open: the shared file is left alone", report(key, 2, [editor_id], docx("too late"))[1] == {"error": 0}
+          and zipfile.ZipFile(disk).read("word/document.xml") != b"too late")
+    check("...and the work goes to its author", any("recovered" in n["name"] for n in listing(ed)))
+
+    check("mention: only for people who can see it", get(out, f"/api/office/{doc}/users")[0] == 404 and get(look, f"/api/office/{doc}/users")[0] == 403
+          and [u["name"] for u in get(com, f"/api/office/{doc}/users")[1]] == ["alice", "olook"])
+    post(com, f"/api/office/{doc}/mention", {"emails": ["alice@cloudy.invalid", "oout@cloudy.invalid"]})
+    check("mention notifies", any(i["kind"] == "mention" and i["actor"] == "ocom" for i in get(alice, "/api/notifications")[1]["items"]))
+    check("...not outsiders", get(out, "/api/notifications")[1]["items"] == [])
+
+    acts = get(alice, f"/api/activity/{folder}")[1]
+    seen = {(a["actor"], a["action"]) for a in acts}
+    check("activity: app, editor and shell", {("oed", "edited"), ("alice", "renamed"), ("alice", "deleted"), ("alice", "restored"), ("server", "updated")} <= seen, str(seen))
+    check("activity: who has access is for managers", any(a["action"] == "shared" for a in acts) and not any(a["action"] == "shared" for a in get(com, f"/api/activity/{folder}")[1]))
+    check("activity needs access", get(out, f"/api/activity/{doc}")[0] == 404)
+
+    before = get(alice, "/api/notifications")[1]["unread"]
+    post(alice, f"/api/nodes/{folder}/shares", {"user": "oed", "perms": ["read", "download", "write"]})
+    for i in range(3): post(ed, "/api/move", {"root": folder, "from": "Renamed.docx" if i == 0 else f"n{i-1}.docx", "to": f"n{i}.docx"})
+    news = get(alice, "/api/notifications")[1]
+    check("others' changes to my files: one line", sum(i["kind"] == "changed" and i["actor"] == "oed" and i["name"] == "n2.docx" for i in news["items"]) == 1)
+    post(ed, "/api/trash", {"root": folder, "path": "n2.docx"})
+    check("a deletion by someone else shows", any(i.get("trashed") and i["name"] == "n2.docx" for i in get(alice, "/api/notifications")[1]["items"]))
+    check("mark as read", post(alice, "/api/notifications/read")[0] == 200 and get(alice, "/api/notifications")[1]["unread"] == 0)
+
+ROLES = {"viewonly": ["read"], "viewer": ["read", "download"], "editor": ["read", "download", "write"],
+         "manager": ["read", "download", "write", "share"]}
+
+def sharing(alice):
+    who = {r: person(alice, r) for r in ROLES}
+    who["stranger"] = person(alice, "stranger")
+    post(alice, "/api/folders", {"path": "proj"}); post(alice, "/api/folders", {"path": "private"})
+    upload(alice, "proj/f.txt", b"v1"); upload(alice, "proj/f.txt", b"v2"); upload(alice, "private/s.txt", b"secret")
+    root, f = node_id(alice, "", "proj"), None
+    f = node_id(alice, "proj", "f.txt")
+    for r, perms in ROLES.items():
+        assert post(alice, f"/api/nodes/{root}/shares", {"user": r, "perms": perms})[0] == 200
+    version = get(alice, f"/api/versions/{f}")[1][0]["id"]
+    ok = {"viewonly": "r", "viewer": "rd", "editor": "rdw", "manager": "rdws", "stranger": ""}
+    for name, cookie in who.items():
+        have = ok[name]
+        def expect(label, status, need):
+            want_ok = all(c in have for c in need)
+            good = status < 300 if want_ok else status in ((403,) if "r" in have else (404,))
+            check(f"{name}: {label} -> {status}", good)
+        expect("list", get(cookie, f"/api/files?root={root}")[0], "r")
+        expect("download", req("GET", f"/api/content?root={root}&path=f.txt", cookie=cookie)[0], "rd")
+        expect("folder zip", req("GET", f"/api/content?root={root}&path=", cookie=cookie)[0], "rd")
+        expect("see versions", get(cookie, f"/api/versions/{f}")[0], "r")
+        expect("download a version", req("GET", f"/api/versions/{f}/{version}/content", cookie=cookie)[0], "rd")
+        expect("new folder", post(cookie, "/api/folders", {"root": root, "path": "by-" + name})[0], "rw")
+        expect("upload", create(cookie, "up-" + name, 0, root)[0], "rw")
+        expect("restore a version", post(cookie, f"/api/versions/{f}/{version}/restore")[0], "rw")
+        upload(alice, "proj/mv-" + name, b"m")
+        expect("rename", post(cookie, "/api/move", {"root": root, "from": "mv-" + name, "to": "moved-" + name})[0], "rw")
+        upload(alice, "proj/rm-" + name, b"r")
+        expect("delete", post(cookie, "/api/trash", {"root": root, "path": "rm-" + name})[0], "rw")
+        expect("see who has access", get(cookie, f"/api/nodes/{root}/shares")[0], "rs")
+        expect("make a public link", post(cookie, f"/api/nodes/{root}/links", {})[0], "rds")
+        expect("grant access", post(cookie, f"/api/nodes/{root}/shares", {"user": "stranger", "perms": []})[0] if "s" not in have else 200, "rs")
+    check("the shared root can't be deleted by someone it is shared with", post(who["manager"], "/api/trash", {"root": root, "path": ""})[0] == 400)
+    check("no way out of a shared folder", get(who["editor"], f"/api/files?root={root}&path=../private")[0] == 400)
+    private = node_id(alice, "", "private")
+    check("an id alone gives nothing", get(who["editor"], f"/api/files?root={private}")[0] == 404
+          and post(who["editor"], f"/api/nodes/{private}/mark", {"favourite": True})[0] == 404)
+    check("can't move someone's folder into one's own without download",
+          post(who["viewonly"], "/api/move", {"root": root, "from": "f.txt", "to_home": True, "to": "stolen"})[0] == 403)
+    deleted = [t for t in get(who["editor"], "/api/trash")[1] if t["name"] == "rm-editor"]
+    check("an editor finds and restores what they deleted", len(deleted) == 1 and post(who["editor"], f"/api/trash/{deleted[0]['id']}/restore")[0] == 200)
+    check("a viewer doesn't see that trash", get(who["viewer"], "/api/trash")[1] == [])
+
+    # an upload that was allowed when it started
+    s, loc = create(who["editor"], "late.bin", 4, root)
+    grant = next(g for g in get(alice, f"/api/nodes/{root}/shares")[1]["grants"] if g["user"] == "editor")
+    check("remove access", post(alice, f"/api/grants/{grant['id']}", method="DELETE")[0] == 200)
+    check("an upload doesn't finish after access is removed", send(who["editor"], loc, 0, b"late")[0] == 404
+          and not os.path.exists(f"{data}/files/alice/proj/late.bin"))
+
+    # groups and team folders
+    check("group", post(alice, "/api/groups", {"name": "crew", "members": ["stranger"]})[0] == 200)
+    post(alice, f"/api/nodes/{private}/shares", {"group": "crew", "perms": ["read", "download"]})
+    check("group members get access", req("GET", f"/api/content?root={private}&path=s.txt", cookie=who["stranger"])[1] == b"secret")
+    check("shared with me", any(n["name"] == "private" and n["owner"] == "alice" for n in get(who["stranger"], "/api/shared")[1]))
+    post(alice, "/api/groups", {"name": "crew", "members": []})
+    check("leaving the group removes it", get(who["stranger"], f"/api/files?root={private}")[0] == 404)
+    s, team = post(alice, "/api/admin/teams", {"name": "Family"})
+    check("team folder", s == 200 and os.path.isdir(f"{data}/files/Shared/Family"))
+    post(alice, f"/api/nodes/{team['id']}/shares", {"user": "viewer", "perms": ROLES["editor"]})
+    s, loc = create(who["viewer"], "photo.txt", 5, team["id"])
+    check("members add to a team folder", send(who["viewer"], loc, 0, b"photo")[0] == 204 and open(f"{data}/files/Shared/Family/photo.txt", "rb").read() == b"photo")
+    check("outsiders don't", get(who["stranger"], f"/api/files?root={team['id']}")[0] == 404)
+
+    # moving to another owner drops the shares
+    post(alice, "/api/folders", {"path": "handover"}); hid = node_id(alice, "", "handover")
+    post(alice, f"/api/nodes/{hid}/shares", {"user": "manager", "perms": ROLES["viewer"]})
+    check("move into a team folder", post(alice, "/api/move", {"from": "handover", "to_root": team["id"], "to": "handover"})[0] == 200)
+    check("which drops the old shares", get(who["manager"], f"/api/files?root={hid}")[0] == 404)
+
+    # limits
+    post(alice, "/api/admin/quota", {"top": "Shared/Family", "bytes": 20})
+    check("over the limit is refused", create(who["viewer"], "big", 30, team["id"])[0] == 413)
+    s1, l1 = create(who["viewer"], "one", 10, team["id"])
+    check("uploads in progress count", s1 == 201 and create(who["viewer"], "two", 10, team["id"])[0] == 413)
+
+    # favourites and tags are each person's own
+    post(who["viewer"], f"/api/nodes/{f}/mark", {"favourite": True, "tags": ["ปี 2026"]})
+    check("favourites", [n["name"] for n in get(who["viewer"], "/api/marked")[1]] == ["f.txt"] and get(alice, "/api/marked")[1] == [])
+    check("tags", [n["name"] for n in get(who["viewer"], "/api/marked?tag=%E0%B8%9B%E0%B8%B5%202026")[1]] == ["f.txt"])
+
+    # public links
+    z = zipfile.ZipFile(io.BytesIO(req("GET", f"/api/content?root={root}&path=", cookie=who["viewer"])[1]))
+    check("zip is valid", z.testzip() is None and z.read("proj/f.txt") in (b"v1", b"v2"))
+    s, link = post(alice, f"/api/nodes/{root}/links", {"password": "open sesame"})
+    base = f"/api/public/{link['token']}"
+    check("a locked link says nothing", get(None, base)[1] == {"locked": True} and get(None, base + "/files")[0] == 401)
+    check("wrong password", post(None, base + "/unlock", {"password": "nope"})[0] == 401)
+    s, _, h = req("POST", base + "/unlock", {"password": "open sesame"}); guest = h["set-cookie"].split(";")[0]
+    check("download through a link", req("GET", base + "/content?path=f.txt", cookie=guest)[1] in (b"v1", b"v2"))
+    check("link can't reach outside", get(guest, base + "/files?path=../private")[0] == 404)
+    s, up = post(alice, f"/api/nodes/{root}/links", {"upload_only": True, "days": 1})
+    base = f"/api/public/{up['token']}"
+    check("upload-only link shows nothing", get(None, base + "/files")[0] == 403 and req("GET", base + "/content?path=f.txt")[0] == 403)
+    before = open(f"{data}/files/alice/proj/f.txt", "rb").read()
+    check("upload through a link", req("PUT", base + "/upload?name=f.txt", b"from a stranger")[0] == 201)
+    check("which never overwrites", open(f"{data}/files/alice/proj/f.txt", "rb").read() == before
+          and open(f"{data}/files/alice/proj/f (1).txt", "rb").read() == b"from a stranger")
+    check("upload link rejects paths", req("PUT", base + "/upload?name=..%2Fx", b"x")[0] == 400)
+    for l in get(alice, f"/api/nodes/{root}/shares")[1]["links"]: post(alice, f"/api/links/{l['id']}", method="DELETE")
+    check("a removed link is dead", get(None, base)[0] == 404)
+
+def webdav(alice):
+    pw = post(alice, "/api/me/app-passwords", {"name": "test"})[1]["password"]
+    def dav(method, path, body=None, headers=None, user="alice", password=pw):
+        h = {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode(), **(headers or {})}
+        return req(method, "/dav/" + path, body, headers=h, origin=None)
+    check("dav: needs a password", req("PROPFIND", "/dav/", headers={"Depth": "1"}, origin=None)[0] == 401)
+    check("dav: not the account password", dav("PROPFIND", "", headers={"Depth": "0"}, password="password-1")[0] == 401)
+    check("dav: not a cookie", req("PROPFIND", "/dav/", cookie=alice, headers={"Depth": "0"}, origin=None)[0] == 401)
+    check("dav: mkcol and put", dav("MKCOL", "davdir")[0] == 201 and dav("PUT", "davdir/a.txt", b"one", {"X-OC-Mtime": "1000000000"})[0] == 201)
+    check("dav: keeps the sent time", int(os.path.getmtime(f"{data}/files/alice/davdir/a.txt")) == 1000000000)
+    check("dav: missing parent", dav("PUT", "nowhere/a.txt", b"x")[0] == 409)
+    node = node_id(alice, "davdir", "a.txt")
+    dav("PUT", "davdir/.tmp", b"two")
+    check("dav: save by rename", dav("MOVE", "davdir/.tmp", headers={"Destination": f"{ORIGIN}/dav/davdir/a.txt"})[0] == 204)
+    check("dav: ...keeps identity and history", node_id(alice, "davdir", "a.txt") == node
+          and len(get(alice, f"/api/versions/{node}")[1]) == 1 and len(listing(alice, "davdir")) == 1)
+    check("dav: listing", b"a.txt" in dav("PROPFIND", "davdir", headers={"Depth": "1"})[1])
+    check("dav: infinite depth refused", dav("PROPFIND", "")[0] == 403)
+    s, _, h = dav("LOCK", "davdir/a.txt", b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>')
+    check("dav: lock holds", s == 200 and dav("PUT", "davdir/a.txt", b"x")[0] == 423 and dav("DELETE", "davdir")[0] == 423
+          and dav("PUT", "davdir/a.txt", b"three", {"If": f"({h['lock-token']})"})[0] == 204)
+    check("dav: unlock", dav("UNLOCK", "davdir/a.txt", headers={"Lock-Token": h["lock-token"]})[0] == 204 and dav("PUT", "davdir/a.txt", b"four")[0] == 204)
+    check("dav: copy a folder", dav("COPY", "davdir", headers={"Destination": "/dav/davcopy"})[0] == 201 and dav("GET", "davcopy/a.txt")[1] == b"four")
+    check("dav: delete goes to trash", dav("DELETE", "davcopy")[0] == 204 and any(t["name"] == "davcopy" for t in get(alice, "/api/trash")[1]))
+    for bad_path in ["..%2Fbob", "a%2F..%2F..", "davdir/%2E%2E/x"]:
+        check(f"dav: no escape via {bad_path}", dav("GET", bad_path)[0] in (400, 404))
+
+    # moving one file over another never loses history
+    move = lambda a, b: dav("MOVE", a, headers={"Destination": f"/dav/{b}"})[0]
+    in_trash = lambda name: [t for t in get(alice, "/api/trash")[1] if t["name"] == name]
+    dav("PUT", "davdir/old.txt", b"first"); dav("PUT", "davdir/old.txt", b"second", {"X-OC-Mtime": "1100000000"})
+    dav("PUT", "davdir/target.txt", b"target")
+    check("dav: move a file with history over another", move("davdir/old.txt", "davdir/target.txt") == 204 and dav("GET", "davdir/target.txt")[1] == b"second")
+    check("dav: ...which keeps the file's date", int(os.path.getmtime(f"{data}/files/alice/davdir/target.txt")) == 1100000000)
+    check("dav: ...and its history stays in the trash", len(in_trash("old.txt")) == 1)
+    dav("PUT", "davdir/scratch.tmp", b"saved")
+    check("dav: a temporary file leaves no trash", move("davdir/scratch.tmp", "davdir/target.txt") == 204 and in_trash("scratch.tmp") == [])
+
+    # how Finder and Windows create a file: lock or empty PUT first, then the content
+    lockinfo = b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>'
+    s, _, h = dav("LOCK", "davdir/locked-new.txt", lockinfo)
+    dav("PUT", "davdir/locked-new.txt", b"content", {"If": f"({h['lock-token']})"})
+    dav("PUT", "davdir/empty-first.txt", b""); dav("PUT", "davdir/empty-first.txt", b"content")
+    for name in ["locked-new.txt", "empty-first.txt"]:
+        check(f"dav: no empty version for {name}", get(alice, f"/api/versions/{node_id(alice, 'davdir', name)}")[1] == [])
+
+    bob = person(alice, "davbob")
+    bpw = post(bob, "/api/me/app-passwords", {"name": "test"})[1]["password"]
+    as_bob = lambda m, p, b=None, h=None: dav(m, p, b, h, "davbob", bpw)
+    check("dav: others see nothing of mine", as_bob("GET", "davdir/a.txt")[0] == 404)
+    post(alice, f"/api/nodes/{node_id(alice, '', 'davdir')}/shares", {"user": "davbob", "perms": ["read", "download"]})
+    shared = "Shared%20with%20me/davdir/"
+    check("dav: shared folder is there", b"davdir" in as_bob("PROPFIND", "Shared%20with%20me/", h={"Depth": "1"})[1] and as_bob("GET", shared + "a.txt")[1] == b"four")
+    post(alice, "/api/folders", {"path": "davrw"}); upload(alice, "davrw/theirs.txt", b"alices")
+    post(alice, f"/api/nodes/{node_id(alice, '', 'davrw')}/shares", {"user": "davbob", "perms": ["read", "download", "write"]})
+    as_bob("PUT", "mine.txt", b"bobs")
+    check("dav: moving someone's file over one's own", as_bob("MOVE", "Shared%20with%20me/davrw/theirs.txt", h={"Destination": "/dav/mine.txt"})[0] == 204)
+    check("dav: ...leaves the owner a copy in the trash", len(in_trash("theirs.txt")) == 1)
+    check("dav: view-only stays view-only", as_bob("PUT", shared + "a.txt", b"x")[0] == 403 and as_bob("DELETE", shared + "a.txt")[0] == 403
+          and as_bob("MOVE", shared + "a.txt", h={"Destination": "/dav/stolen"})[0] == 403)
+
+data = tempfile.mkdtemp(prefix="e2e-", dir=f"{ROOT}/backend/target")
+psql(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)"); psql(f"CREATE DATABASE {DB}")
+server = start(data)
+try:
+    check("anonymous is refused", req("GET", "/api/files")[0] == 401)
+    check("wrong setup code", req("POST", "/api/setup", {"code": "no", "username": "alice", "password": "password-1"})[0] == 401)
+    alice = session("/api/setup", {"code": "e2e-code", "username": "alice", "password": "password-1"})
+    check("setup only once", req("POST", "/api/setup", {"code": "e2e-code", "username": "eve", "password": "password-1"})[0] == 409)
+    check("cross-origin write refused", req("POST", "/api/folders", {"path": "x"}, alice, origin="https://evil.example")[0] == 403)
+    check("admin adds a user", req("POST", "/api/admin/users", {"username": "bob", "password": "password-2"}, alice)[0] == 200)
+    bob = session("/api/login", {"username": "bob", "password": "password-2"})
+    check("non-admin can't add users", req("POST", "/api/admin/users", {"username": "eve", "password": "password-3"}, bob)[0] == 403)
+    check("usernames can't be paths", req("POST", "/api/admin/users", {"username": "../x", "password": "password-3"}, alice)[0] == 400)
+
+    req("POST", "/api/folders", {"path": "docs"}, alice)
+    upload(alice, "docs/a.txt", b"first"); upload(alice, "docs/a.txt", b"second")
+    disk = f"{data}/files/alice/docs/a.txt"
+    check("cat shows an uploaded file", open(disk, "rb").read() == b"second")
+    node = listing(alice, "docs")[0]
+    versions = json.loads(req("GET", f"/api/versions/{node['id']}", cookie=alice)[1])
+    check("overwriting keeps a version", len(versions) == 1)
+    s, body, h = req("GET", "/api/content?path=docs/a.txt", cookie=alice)
+    check("download", body == b"second" and h["content-disposition"].startswith("attachment") and h["x-content-type-options"] == "nosniff")
+    s, body, h = req("GET", "/api/content?path=docs/a.txt", cookie=alice, headers={"Range": "bytes=1-3"})
+    check("range download", s == 206 and body == b"eco" and h["content-range"] == "bytes 1-3/6")
+
+    for path in ["../alice/docs/a.txt", "docs/a.txt"]:
+        check(f"bob can't read alice's {path}", req("GET", f"/api/content?path={path}", cookie=bob)[0] in (400, 404))
+    check("bob can't see versions by id", req("GET", f"/api/versions/{node['id']}", cookie=bob)[0] == 404)
+    check("bob can't download a version", req("GET", f"/api/versions/{node['id']}/{versions[0]['id']}/content", cookie=bob)[0] == 404)
+    s, loc = create(alice, "half.bin", 10)
+    check("bob can't write alice's upload", send(bob, loc, 0, b"x" * 10)[0] == 403)
+    check("wrong offset", send(alice, loc, 5, b"x" * 5)[0] == 409)
+    check("too long", send(alice, loc, 0, b"x" * 11)[0] == 400)
+    check("unfinished upload is not listed", all(n["name"] != "half.bin" for n in listing(alice)))
+    check("no upload over the free space", create(alice, "huge.bin", 10**18)[0] == 413)
+
+    with open(disk, "w") as f: f.write("edited in a shell")
+    check("shell edit appears by itself", wait(lambda: listing(alice, "docs")[0]["size"] == 17))
+    v = json.loads(req("GET", f"/api/versions/{node['id']}", cookie=alice)[1])[0]
+    req("POST", f"/api/versions/{node['id']}/{v['id']}/restore", {}, alice)
+    check("state before the shell edit restores", open(disk, "rb").read() == b"second")
+    os.makedirs(f"{data}/files/alice/from-shell"); open(f"{data}/files/alice/from-shell/x", "w").write("x")
+    check("new file in a new folder appears", wait(lambda: any(n["name"] == "x" for n in (listing(alice, "from-shell") if any(n["name"] == "from-shell" for n in listing(alice)) else []))))
+
+    check("move", req("POST", "/api/move", {"from": "docs/a.txt", "to": "b.txt"}, alice)[0] == 200)
+    check("delete", req("POST", "/api/trash", {"path": "b.txt"}, alice)[0] == 200)
+    t = json.loads(req("GET", "/api/trash", cookie=alice)[1])[0]
+    check("bob can't restore alice's trash", req("POST", f"/api/trash/{t['id']}/restore", {}, bob)[0] == 404)
+    check("restore", req("POST", f"/api/trash/{t['id']}/restore", {}, alice)[0] == 200 and os.path.exists(f"{data}/files/alice/b.txt"))
+    check("home itself can't be deleted", req("POST", "/api/trash", {"path": ""}, alice)[0] == 400)
+
+    # a large upload with the server killed halfway
+    block = os.urandom(8 << 20); blocks = max(2, BIG // 8); total = blocks * len(block)
+    whole = hashlib.sha256()
+    for i in range(blocks): whole.update(i.to_bytes(8, "big") + block[8:])
+    chunk = lambda i: i.to_bytes(8, "big") + block[8:]
+    s, loc = create(alice, "big.bin", total)
+    for i in range(blocks // 2): assert send(alice, loc, i * len(block), chunk(i))[0] == 204
+    c = http.client.HTTPConnection("127.0.0.1", PORT)
+    c.putrequest("PATCH", loc)
+    for k, v in {"Cookie": alice, "Origin": ORIGIN, "Upload-Offset": str(blocks // 2 * len(block)), "Content-Length": str(len(block))}.items(): c.putheader(k, v)
+    c.endheaders(); c.send(chunk(blocks // 2)[:3_000_000]); time.sleep(1)
+    server.send_signal(signal.SIGKILL); server.wait(); c.close()
+    server = start(data)
+    offset = int(req("HEAD", loc, cookie=alice)[2]["upload-offset"])
+    check("upload resumes after the server is killed", offset > blocks // 2 * len(block), f"offset {offset} of {total}")
+    while offset < total:
+        i, within = divmod(offset, len(block))
+        piece = chunk(i)[within:]
+        assert send(alice, loc, offset, piece)[0] == 204
+        offset += len(piece)
+    got = hashlib.sha256()
+    with open(f"{data}/files/alice/big.bin", "rb") as f:
+        while b := f.read(1 << 20): got.update(b)
+    check(f"{total >> 20} MB arrives intact", got.digest() == whole.digest())
+
+    # the connection drops mid-chunk while the server keeps running (the common case)
+    s, loc = create(alice, "drop.bin", 3 * len(block))
+    send(alice, loc, 0, chunk(0))
+    c = http.client.HTTPConnection("127.0.0.1", PORT)
+    c.putrequest("PATCH", loc)
+    for k, v in {"Cookie": alice, "Origin": ORIGIN, "Upload-Offset": str(len(block)), "Content-Length": str(2 * len(block))}.items(): c.putheader(k, v)
+    c.endheaders(); c.send((chunk(1) + chunk(2))[:len(block) + 12345]); c.close()
+    def head():
+        s, _, h = req("HEAD", loc, cookie=alice)
+        return int(h["upload-offset"]) if s == 200 else None
+    check("dropped connection: offset is reported", wait(lambda: head() is not None))
+    offset = head(); rest = (chunk(0) + chunk(1) + chunk(2))[offset:]
+    check("dropped connection: resume", offset >= len(block) and send(alice, loc, offset, rest)[0] == 204, f"offset {offset}")
+    check("dropped connection: file intact", open(f"{data}/files/alice/drop.bin", "rb").read() == chunk(0) + chunk(1) + chunk(2))
+
+    # everything received, but the server died before saving it
+    s, loc = create(alice, "late/done.bin", 5)
+    with open(f"{data}/.cloudy/tmp/{loc.rsplit('/', 1)[1]}", "wb") as f: f.write(b"hello")
+    server.send_signal(signal.SIGKILL); server.wait(); server = start(data)
+    s, _, h = req("HEAD", loc, cookie=alice)
+    check("asking about a finished upload saves it (in a folder that is gone)", s == 200 and h["upload-offset"] == "5"
+          and open(f"{data}/files/alice/late/done.bin", "rb").read() == b"hello", f"status {s}")
+
+    # a save that can't succeed must not look like success or lose the data
+    s, loc = create(alice, "clash", 5)
+    req("POST", "/api/folders", {"path": "clash"}, alice)
+    check("save failure is a server error", send(alice, loc, 0, b"hello")[0] == 503)
+    check("and stays one", req("HEAD", loc, cookie=alice)[0] == 503)
+    req("POST", "/api/move", {"from": "clash", "to": "clash-folder"}, alice)
+    check("then succeeds once possible", req("HEAD", loc, cookie=alice)[0] == 200 and open(f"{data}/files/alice/clash", "rb").read() == b"hello")
+
+    os.makedirs(f"{data}/files/alice/locked"); os.chmod(f"{data}/files/alice/locked", 0)
+    server.send_signal(signal.SIGKILL); server.wait(); server = start(data)
+    with open(f"{data}/files/alice/seen.txt", "w") as f: f.write("x")
+    check("an unreadable folder stops neither startup nor watching", wait(lambda: any(n["name"] == "seen.txt" for n in listing(alice))))
+    os.chmod(f"{data}/files/alice/locked", 0o755)
+
+    sharing(alice)
+    webdav(alice)
+    office_and_news(alice)
+    def restart():
+        global server
+        server.kill(); server.wait(); server = start(data)
+    recovery(alice, restart)
+
+    os.makedirs(f"{data}/files/alice/many")
+    for i in range(5000): open(f"{data}/files/alice/many/file-{i:04}.txt", "w").write(str(i))
+    check("5000 files appear", wait(lambda: any(n["name"] == "many" for n in listing(alice)) and len(listing(alice, "many")) == 5000, 90))
+    t0 = time.time(); n = len(listing(alice, "many")); took = time.time() - t0
+    check("5000-file folder lists in under 1 s", n == 5000 and took < 1, f"{took * 1000:.0f} ms")
+
+    secret = json.loads(req("POST", "/api/me/2fa/setup", {}, bob)[1])["secret"]
+    s, body, _ = req("POST", "/api/me/2fa/enable", {"code": code(secret)}, bob)
+    recovery = json.loads(body)["recovery"]
+    check("2FA turns on, with recovery codes", s == 200 and len(recovery) == 8)
+    check("a recovery code signs in once",
+          req("POST", "/api/login", {"username": "bob", "password": "password-2", "code": recovery[0]})[0] == 200
+          and req("POST", "/api/login", {"username": "bob", "password": "password-2", "code": recovery[0]})[0] == 401)
+    s, body, _ = req("POST", "/api/login", {"username": "bob", "password": "password-2"})
+    check("password alone is no longer enough", s == 401 and b"totp_required" in body)
+    time.sleep(31 - time.time() % 30)
+    c1 = code(secret)
+    check("sign in with a code", req("POST", "/api/login", {"username": "bob", "password": "password-2", "code": c1})[0] == 200)
+    check("a code works once", req("POST", "/api/login", {"username": "bob", "password": "password-2", "code": c1})[0] == 401)
+    check("sign-up is closed by default", req("POST", "/api/signup", {"username": "eve", "password": "password-3"})[0] == 403)
+    token = json.loads(req("POST", "/api/admin/invites", {}, alice)[1])["token"]
+    carol = session("/api/signup", {"username": "carol", "password": "password-4", "invite": token})
+    check("an invite makes one account", req("POST", "/api/signup", {"username": "dave", "password": "password-5", "invite": token})[0] == 403)
+    check("non-admin can't invite or change accounts", req("POST", "/api/admin/invites", {}, carol)[0] == 403
+          and req("POST", "/api/admin/users/alice", {"disabled": True}, carol)[0] == 403)
+    req("POST", "/api/admin/users/carol", {"disabled": True}, alice)
+    check("a deactivated account is out", req("GET", "/api/me", cookie=carol)[0] == 401
+          and req("POST", "/api/login", {"username": "carol", "password": "password-4"})[0] == 401)
+    for _ in range(12): s = req("POST", "/api/login", {"username": "alice", "password": "wrong-password"})[0]
+    check("password guessing is throttled", s == 429)
+finally:
+    server.kill(); server.wait()
+    shutil.rmtree(data, ignore_errors=True)
+    psql(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
+print(f"\n{len(fails)} failed" if fails else "\nall passed")
+sys.exit(1 if fails else 0)

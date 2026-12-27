@@ -1,0 +1,376 @@
+//! Sharing with people and groups, team folders, quotas, public links (management), favourites and tags.
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    access::{self, READ, SHARE, TEAM, to_bits, to_names, top_of},
+    activity, inbox,
+    api::App,
+    auth::{Auth, User, hash_password, random_token, token_hash},
+    error::{AppResult, bad, forbidden, not_found},
+    library::Node,
+    storage::{FILES, valid_name},
+};
+
+fn admin(u: &User) -> AppResult<()> {
+    if u.is_admin { Ok(()) } else { Err(forbidden()) }
+}
+
+async fn user_id(app: &App, name: &str) -> AppResult<Uuid> {
+    let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE username = $1 AND NOT disabled").bind(name).fetch_optional(&app.db).await?;
+    row.map(|r| r.0).ok_or_else(|| bad("no_such_user"))
+}
+
+async fn group_id(app: &App, name: &str) -> AppResult<Uuid> {
+    let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM groups WHERE name = $1").bind(name).fetch_optional(&app.db).await?;
+    row.map(|r| r.0).ok_or_else(|| bad("no_such_group"))
+}
+
+fn item(n: &Node, root: Option<Uuid>, path: String, perms: u8) -> Value {
+    json!({ "id": n.id, "root": root, "path": path, "name": n.name, "is_dir": n.is_dir, "size": n.size,
+            "modified": n.mtime_ns / 1_000_000, "perms": to_names(perms) })
+}
+
+/// Everything others (or a team folder) have given this person.
+pub async fn shared_with_me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
+    let rows: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT DISTINCT n.id FROM grants g JOIN nodes n ON n.id = g.node_id
+         WHERE n.trash_id IS NULL AND (g.user_id = $1 OR g.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))",
+    )
+    .bind(u.id)
+    .fetch_all(&app.db)
+    .await?;
+    let mut out = Vec::new();
+    for (id,) in rows {
+        let n = app.lib.by_id(id).await?;
+        if access::is_under(&n.path, &u.username) {
+            continue;
+        }
+        let perms = access::access(&app, &u, &n.path).await?;
+        let owner = top_of(&n.path);
+        let mut v = item(&n, Some(n.id), String::new(), perms);
+        v["owner"] = if owner.starts_with(TEAM) { Value::Null } else { owner.into() };
+        out.push(v);
+    }
+    out.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_lowercase());
+    Ok(Json(Value::Array(out)))
+}
+
+pub async fn grants(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>) -> AppResult<Json<Value>> {
+    access::node(&app, &u, node, SHARE).await?;
+    let rows: Vec<(Uuid, Option<String>, Option<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT g.id, u.username, gr.name, g.perms FROM grants g
+         LEFT JOIN users u ON u.id = g.user_id LEFT JOIN groups gr ON gr.id = g.group_id
+         WHERE g.node_id = $1 ORDER BY u.username, gr.name",
+    )
+    .bind(node)
+    .fetch_all(&app.db)
+    .await?;
+    let links: Vec<(Uuid, bool, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, upload_only, password_hash IS NOT NULL, expires_at FROM links WHERE node_id = $1 ORDER BY created_at",
+    )
+    .bind(node)
+    .fetch_all(&app.db)
+    .await?;
+    Ok(Json(json!({
+        "grants": rows.into_iter().map(|(id, user, group, perms)| json!({ "id": id, "user": user, "group": group, "perms": perms })).collect::<Vec<_>>(),
+        "links": links.into_iter().map(|(id, upload_only, password, expires)| json!({ "id": id, "upload_only": upload_only, "password": password, "expires": expires.map(|e| e.timestamp_millis()) })).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct GrantReq {
+    user: Option<String>,
+    group: Option<String>,
+    perms: Vec<String>,
+}
+
+async fn put_grant(app: &App, by: &User, node: &Node, r: &GrantReq, limit: u8) -> AppResult<()> {
+    let (user, group) = match (&r.user, &r.group) {
+        (Some(name), None) => (Some(user_id(app, name).await?), None),
+        (None, Some(name)) => (None, Some(group_id(app, name).await?)),
+        _ => return Err(bad("bad_request")),
+    };
+    // nobody hands out more than they have
+    let perms = to_bits(&r.perms) & limit;
+    if perms & READ == 0 {
+        return Err(bad("bad_request"));
+    }
+    let names: Vec<String> = to_names(perms).into_iter().map(String::from).collect();
+    sqlx::query(
+        "INSERT INTO grants (id, node_id, user_id, group_id, perms) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (node_id, user_id, group_id) DO UPDATE SET perms = $5",
+    )
+    .bind(Uuid::now_v7())
+    .bind(node.id)
+    .bind(user)
+    .bind(group)
+    .bind(names)
+    .execute(&app.db)
+    .await?;
+    let with = r.user.as_deref().or(r.group.as_deref()).unwrap_or_default();
+    activity::record(&app.db, node, "shared", with).await;
+    let people: Vec<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE id = $1 UNION SELECT user_id FROM group_members WHERE group_id = $2")
+        .bind(user)
+        .bind(group)
+        .fetch_all(&app.db)
+        .await?;
+    for (id,) in people {
+        if id != by.id {
+            inbox::tell(app, id, "shared", &by.username, node).await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn add_grant(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Json(r): Json<GrantReq>) -> AppResult<Json<Value>> {
+    // admins manage who is in a team folder, without needing to be in it
+    let n = app.lib.by_id(node).await?;
+    let limit = if u.is_admin && top_of(&n.path) == n.path && n.path.starts_with("Shared/") {
+        access::ALL
+    } else {
+        access::require(&app, &u, &n.path, SHARE).await?
+    };
+    put_grant(&app, &u, &n, &r, limit).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn may_manage(app: &App, u: &User, node: Uuid) -> AppResult<()> {
+    let n = app.lib.by_id(node).await?;
+    if !(u.is_admin && n.path.starts_with("Shared/")) {
+        access::require(app, u, &n.path, SHARE).await?;
+    }
+    Ok(())
+}
+
+pub async fn remove_grant(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
+    let (node,): (Uuid,) = sqlx::query_as("SELECT node_id FROM grants WHERE id = $1").bind(id).fetch_optional(&app.db).await?.ok_or_else(not_found)?;
+    may_manage(&app, &u, node).await?;
+    sqlx::query("DELETE FROM grants WHERE id = $1").bind(id).execute(&app.db).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct LinkReq {
+    #[serde(default)]
+    upload_only: bool,
+    #[serde(default)]
+    password: String,
+    days: Option<i32>,
+}
+
+pub async fn add_link(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Json(r): Json<LinkReq>) -> AppResult<Json<Value>> {
+    // a link lets anyone download (or add), so making one needs those rights too
+    let need = SHARE | if r.upload_only { access::WRITE } else { access::DOWNLOAD };
+    let n = access::node(&app, &u, node, need).await?;
+    if r.upload_only && !n.is_dir {
+        return Err(bad("not_a_folder"));
+    }
+    if r.days.is_some_and(|d| !(1..=3650).contains(&d)) {
+        return Err(bad("bad_request"));
+    }
+    let password = if r.password.is_empty() { None } else { Some(hash_password(r.password).await?) };
+    let token = random_token();
+    sqlx::query(
+        "INSERT INTO links (id, token_hash, node_id, created_by, upload_only, password_hash, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(days => $7))",
+    )
+    .bind(Uuid::now_v7())
+    .bind(token_hash(&token))
+    .bind(node)
+    .bind(u.id)
+    .bind(r.upload_only)
+    .bind(password)
+    .bind(r.days)
+    .execute(&app.db)
+    .await?;
+    activity::record(&app.db, &n, "link_created", "").await;
+    Ok(Json(json!({ "token": token })))
+}
+
+pub async fn remove_link(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
+    let (node,): (Uuid,) = sqlx::query_as("SELECT node_id FROM links WHERE id = $1").bind(id).fetch_optional(&app.db).await?.ok_or_else(not_found)?;
+    access::node(&app, &u, node, SHARE).await?;
+    sqlx::query("DELETE FROM links WHERE id = $1").bind(id).execute(&app.db).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// Groups and team folders (admin).
+
+pub async fn groups(State(app): State<App>, Auth(_): Auth) -> AppResult<Json<Value>> {
+    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT g.name, COALESCE(array_agg(u.username ORDER BY u.username) FILTER (WHERE u.id IS NOT NULL), '{}')
+         FROM groups g LEFT JOIN group_members m ON m.group_id = g.id LEFT JOIN users u ON u.id = m.user_id
+         GROUP BY g.name ORDER BY g.name",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    Ok(Json(rows.into_iter().map(|(name, members)| json!({ "name": name, "members": members })).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct GroupReq {
+    name: String,
+    members: Vec<String>,
+}
+
+/// Creates a group or sets who is in it.
+pub async fn put_group(State(app): State<App>, Auth(u): Auth, Json(r): Json<GroupReq>) -> AppResult<Json<Value>> {
+    admin(&u)?;
+    let name = r.name.trim();
+    if name.is_empty() || name.len() > 64 {
+        return Err(bad("bad_name"));
+    }
+    let mut ids = Vec::new();
+    for m in &r.members {
+        ids.push(user_id(&app, m).await?);
+    }
+    sqlx::query("INSERT INTO groups (id, name) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING").bind(Uuid::now_v7()).bind(name).execute(&app.db).await?;
+    let group = group_id(&app, name).await?;
+    let mut tx = app.db.begin().await?;
+    sqlx::query("DELETE FROM group_members WHERE group_id = $1").bind(group).execute(&mut *tx).await?;
+    for id in ids {
+        sqlx::query("INSERT INTO group_members (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(group).bind(id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn remove_group(State(app): State<App>, Auth(u): Auth, Path(name): Path<String>) -> AppResult<Json<Value>> {
+    admin(&u)?;
+    sqlx::query("DELETE FROM groups WHERE name = $1").bind(name).execute(&app.db).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Team folders and people's folders with their limits (admin).
+pub async fn spaces(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
+    admin(&u)?;
+    let teams: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, name FROM nodes WHERE parent = $1 AND is_dir AND trash_id IS NULL ORDER BY name")
+        .bind(TEAM)
+        .fetch_all(&app.db)
+        .await?;
+    let quotas: Vec<(String, i64)> = sqlx::query_as("SELECT top, bytes FROM quotas").fetch_all(&app.db).await?;
+    Ok(Json(json!({
+        "teams": teams.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect::<Vec<_>>(),
+        "quotas": quotas.into_iter().map(|(top, bytes)| json!({ "top": top, "bytes": bytes })).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct TeamReq {
+    name: String,
+}
+
+pub async fn add_team(State(app): State<App>, Auth(u): Auth, Json(r): Json<TeamReq>) -> AppResult<Json<Value>> {
+    admin(&u)?;
+    let name = r.name.trim();
+    if !valid_name(name) {
+        return Err(bad("bad_name"));
+    }
+    if app.lib.root.stat(&format!("{FILES}/{TEAM}")).is_err() {
+        app.lib.mkdir(TEAM).await?;
+    }
+    let n = app.lib.mkdir(&format!("{TEAM}/{name}")).await?;
+    // whoever makes it starts as its manager
+    let perms: Vec<String> = to_names(access::ALL).into_iter().map(String::from).collect();
+    put_grant(&app, &u, &n, &GrantReq { user: Some(u.username.clone()), group: None, perms }, access::ALL).await?;
+    Ok(Json(json!({ "id": n.id })))
+}
+
+#[derive(Deserialize)]
+pub struct QuotaReq {
+    top: String,
+    /// none = no limit
+    bytes: Option<i64>,
+}
+
+pub async fn set_quota(State(app): State<App>, Auth(u): Auth, Json(r): Json<QuotaReq>) -> AppResult<Json<Value>> {
+    admin(&u)?;
+    match r.bytes {
+        Some(b) if b >= 0 => {
+            sqlx::query("INSERT INTO quotas (top, bytes) VALUES ($1, $2) ON CONFLICT (top) DO UPDATE SET bytes = $2")
+                .bind(r.top)
+                .bind(b)
+                .execute(&app.db)
+                .await?;
+        }
+        Some(_) => return Err(bad("bad_request")),
+        None => {
+            sqlx::query("DELETE FROM quotas WHERE top = $1").bind(r.top).execute(&app.db).await?;
+        }
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+// Favourites and tags are each person's own.
+
+#[derive(Deserialize)]
+pub struct MarkReq {
+    favourite: Option<bool>,
+    tags: Option<Vec<String>>,
+}
+
+pub async fn mark(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Json(r): Json<MarkReq>) -> AppResult<Json<Value>> {
+    access::node(&app, &u, node, READ).await?;
+    if let Some(f) = r.favourite {
+        let sql = if f {
+            "INSERT INTO favourites (user_id, node_id) VALUES ($1, $2) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM favourites WHERE user_id = $1 AND node_id = $2"
+        };
+        sqlx::query(sql).bind(u.id).bind(node).execute(&app.db).await?;
+    }
+    if let Some(tags) = r.tags {
+        if tags.len() > 20 || tags.iter().any(|t| t.trim().is_empty() || t.len() > 100) {
+            return Err(bad("bad_request"));
+        }
+        let mut tx = app.db.begin().await?;
+        sqlx::query("DELETE FROM tags WHERE user_id = $1 AND node_id = $2").bind(u.id).bind(node).execute(&mut *tx).await?;
+        for t in tags {
+            sqlx::query("INSERT INTO tags (user_id, node_id, tag) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(u.id)
+                .bind(node)
+                .bind(t.trim())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct MarkedQuery {
+    #[serde(default)]
+    tag: String,
+}
+
+/// Favourites, or everything with a tag.
+pub async fn marked(State(app): State<App>, Auth(u): Auth, Query(q): Query<MarkedQuery>) -> AppResult<Json<Value>> {
+    let rows: Vec<(Uuid,)> = if q.tag.is_empty() {
+        sqlx::query_as("SELECT node_id FROM favourites WHERE user_id = $1").bind(u.id).fetch_all(&app.db).await?
+    } else {
+        sqlx::query_as("SELECT node_id FROM tags WHERE user_id = $1 AND tag = $2").bind(u.id).bind(&q.tag).fetch_all(&app.db).await?
+    };
+    let mut out = Vec::new();
+    for (id,) in rows {
+        let Ok(n) = app.lib.by_id(id).await else { continue };
+        // access may have been taken away since it was marked
+        let perms = access::access(&app, &u, &n.path).await?;
+        if perms & READ == 0 {
+            continue;
+        }
+        if let Some((root, path)) = access::locate(&app, &u, &n).await? {
+            out.push(item(&n, root, path, perms));
+        }
+    }
+    out.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_lowercase());
+    Ok(Json(Value::Array(out)))
+}
