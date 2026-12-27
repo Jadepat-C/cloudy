@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { errorText } from './api'
 
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -15,5 +16,27 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
       </div>
       {children}
     </dialog>
+  )
+}
+
+/** Runs a form action and shows what happened. */
+export function useAction() {
+  const [message, setMessage] = useState('')
+  const run = async (work: () => Promise<string>) => {
+    try {
+      setMessage(await work())
+    } catch (e) {
+      setMessage(errorText(e))
+    }
+  }
+  return { message, run }
+}
+
+export function Card({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="space-y-3 rounded-xl border border-line bg-paper p-4 shadow">
+      <h2 className="font-semibold">{title}</h2>
+      {children}
+    </section>
   )
 }

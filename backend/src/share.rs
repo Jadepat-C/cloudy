@@ -14,7 +14,7 @@ use crate::{
     activity, inbox,
     api::App,
     auth::{Auth, User, hash_password, random_token, token_hash},
-    error::{AppResult, bad, forbidden, not_found},
+    error::{AppResult, bad, conflict, forbidden, not_found},
     library::Node,
     storage::{FILES, valid_name},
 };
@@ -65,9 +65,9 @@ pub async fn shared_with_me(State(app): State<App>, Auth(u): Auth) -> AppResult<
 
 pub async fn grants(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>) -> AppResult<Json<Value>> {
     access::node(&app, &u, node, SHARE).await?;
-    let rows: Vec<(Uuid, Option<String>, Option<String>, Vec<String>)> = sqlx::query_as(
-        "SELECT g.id, u.username, gr.name, g.perms FROM grants g
-         LEFT JOIN users u ON u.id = g.user_id LEFT JOIN groups gr ON gr.id = g.group_id
+    let rows: Vec<(Uuid, Option<String>, Option<String>, Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT g.id, u.username, gr.name, g.perms, ro.name FROM grants g
+         LEFT JOIN users u ON u.id = g.user_id LEFT JOIN groups gr ON gr.id = g.group_id LEFT JOIN roles ro ON ro.id = g.role_id
          WHERE g.node_id = $1 ORDER BY u.username, gr.name",
     )
     .bind(node)
@@ -80,7 +80,7 @@ pub async fn grants(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid
     .fetch_all(&app.db)
     .await?;
     Ok(Json(json!({
-        "grants": rows.into_iter().map(|(id, user, group, perms)| json!({ "id": id, "user": user, "group": group, "perms": perms })).collect::<Vec<_>>(),
+        "grants": rows.into_iter().map(|(id, user, group, perms, role)| json!({ "id": id, "user": user, "group": group, "perms": perms, "role": role })).collect::<Vec<_>>(),
         "links": links.into_iter().map(|(id, upload_only, password, expires)| json!({ "id": id, "upload_only": upload_only, "password": password, "expires": expires.map(|e| e.timestamp_millis()) })).collect::<Vec<_>>(),
     })))
 }
@@ -89,30 +89,46 @@ pub async fn grants(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid
 pub struct GrantReq {
     user: Option<String>,
     group: Option<String>,
+    #[serde(default)]
     perms: Vec<String>,
+    /// A custom role, instead of `perms`.
+    role: Option<Uuid>,
 }
 
 async fn put_grant(app: &App, by: &User, node: &Node, r: &GrantReq, limit: u8) -> AppResult<()> {
+    // one's own folder as a whole holds the private one
+    if node.path == by.username || crate::private::is_private(&node.path) {
+        return Err(bad("cant_share_this"));
+    }
     let (user, group) = match (&r.user, &r.group) {
         (Some(name), None) => (Some(user_id(app, name).await?), None),
         (None, Some(name)) => (None, Some(group_id(app, name).await?)),
         _ => return Err(bad("bad_request")),
     };
+    let asked = match r.role {
+        Some(id) => {
+            let (names,): (Vec<String>,) = sqlx::query_as("SELECT perms FROM roles WHERE id = $1").bind(id).fetch_optional(&app.db).await?.ok_or_else(|| bad("no_such_role"))?;
+            to_bits(&names)
+        }
+        None => to_bits(&r.perms),
+    };
     // nobody hands out more than they have
-    let perms = to_bits(&r.perms) & limit;
+    let perms = asked & limit;
     if perms & READ == 0 {
         return Err(bad("bad_request"));
     }
     let names: Vec<String> = to_names(perms).into_iter().map(String::from).collect();
     sqlx::query(
-        "INSERT INTO grants (id, node_id, user_id, group_id, perms) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (node_id, user_id, group_id) DO UPDATE SET perms = $5",
+        "INSERT INTO grants (id, node_id, user_id, group_id, perms, role_id, ceiling) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (node_id, user_id, group_id) DO UPDATE SET perms = $5, role_id = $6, ceiling = $7",
     )
     .bind(Uuid::now_v7())
     .bind(node.id)
     .bind(user)
     .bind(group)
     .bind(names)
+    .bind(r.role)
+    .bind(to_names(limit))
     .execute(&app.db)
     .await?;
     let with = r.user.as_deref().or(r.group.as_deref()).unwrap_or_default();
@@ -170,6 +186,9 @@ pub async fn add_link(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uu
     // a link lets anyone download (or add), so making one needs those rights too
     let need = SHARE | if r.upload_only { access::WRITE } else { access::DOWNLOAD };
     let n = access::node(&app, &u, node, need).await?;
+    if n.path == u.username || crate::private::is_private(&n.path) {
+        return Err(bad("cant_share_this"));
+    }
     if r.upload_only && !n.is_dir {
         return Err(bad("not_a_folder"));
     }
@@ -280,7 +299,7 @@ pub async fn add_team(State(app): State<App>, Auth(u): Auth, Json(r): Json<TeamR
     let n = app.lib.mkdir(&format!("{TEAM}/{name}")).await?;
     // whoever makes it starts as its manager
     let perms: Vec<String> = to_names(access::ALL).into_iter().map(String::from).collect();
-    put_grant(&app, &u, &n, &GrantReq { user: Some(u.username.clone()), group: None, perms }, access::ALL).await?;
+    put_grant(&app, &u, &n, &GrantReq { user: Some(u.username.clone()), group: None, perms, role: None }, access::ALL).await?;
     Ok(Json(json!({ "id": n.id })))
 }
 
@@ -373,4 +392,57 @@ pub async fn marked(State(app): State<App>, Auth(u): Auth, Query(q): Query<Marke
     }
     out.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_lowercase());
     Ok(Json(Value::Array(out)))
+}
+
+// ---------- custom roles ----------
+
+/// Everyone who can share picks from these.
+pub async fn roles(State(app): State<App>, Auth(_): Auth) -> AppResult<Json<Value>> {
+    let rows: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as("SELECT id, name, perms FROM roles ORDER BY name").fetch_all(&app.db).await?;
+    Ok(Json(rows.into_iter().map(|(id, name, perms)| json!({ "id": id, "name": name, "perms": perms })).collect()))
+}
+
+#[derive(Deserialize)]
+pub struct RoleReq {
+    id: Option<Uuid>,
+    name: String,
+    perms: Vec<String>,
+}
+
+/// A new role, or a change to one, which changes what everyone holding it can do.
+pub async fn put_role(State(app): State<App>, Auth(u): Auth, Json(r): Json<RoleReq>) -> AppResult<Json<Value>> {
+    admin(&u)?;
+    let name = r.name.trim();
+    let bits = to_bits(&r.perms);
+    if name.is_empty() || name.chars().count() > 40 || bits & READ == 0 {
+        return Err(bad("bad_request"));
+    }
+    let perms: Vec<String> = to_names(bits).into_iter().map(String::from).collect();
+    let mut tx = app.db.begin().await?;
+    let saved = match r.id {
+        Some(id) => sqlx::query("UPDATE roles SET name = $2, perms = $3 WHERE id = $1").bind(id).bind(name).bind(&perms).execute(&mut *tx).await,
+        None => sqlx::query("INSERT INTO roles (id, name, perms) VALUES ($1, $2, $3)").bind(Uuid::now_v7()).bind(name).bind(&perms).execute(&mut *tx).await,
+    };
+    match saved {
+        Ok(done) if done.rows_affected() == 1 => {}
+        Ok(_) => return Err(not_found()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => return Err(conflict("already_exists")),
+        Err(e) => return Err(e.into()),
+    }
+    if let Some(id) = r.id {
+        sqlx::query("UPDATE grants SET perms = ARRAY(SELECT p FROM unnest($2::text[]) AS p WHERE p = ANY(grants.ceiling)) WHERE role_id = $1")
+            .bind(id)
+            .bind(&perms)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Those who have it keep the rights they have now.
+pub async fn remove_role(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
+    admin(&u)?;
+    sqlx::query("DELETE FROM roles WHERE id = $1").bind(id).execute(&app.db).await?;
+    Ok(Json(json!({ "ok": true })))
 }

@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::{
     api::App,
     error::{AppError, AppResult, bad, conflict, forbidden, not_found, unauthorized},
-    throttle,
+    signin, sso, throttle,
 };
 
 const COOKIE: &str = "cloudy_session";
@@ -99,6 +99,11 @@ pub(crate) async fn verify_password(password: String, hash: String) -> AppResult
 
 /// A username is also a folder name on disk.
 fn check_new_account(username: &str, password: &str) -> AppResult<()> {
+    check_name(username)?;
+    check_password(password)
+}
+
+fn check_name(username: &str) -> AppResult<()> {
     let ok = (2..=32).contains(&username.len())
         && username.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
         && !username.starts_with('.')
@@ -107,7 +112,13 @@ fn check_new_account(username: &str, password: &str) -> AppResult<()> {
     if !ok {
         return Err(bad("bad_username"));
     }
-    check_password(password)
+    Ok(())
+}
+
+/// By an account, or by a folder someone left or put there, which must not be claimed by whoever picks the name.
+pub(crate) async fn name_taken(app: &App, username: &str) -> AppResult<bool> {
+    let (account,): (bool,) = sqlx::query_as("SELECT EXISTS (SELECT 1 FROM users WHERE lower(username) = lower($1))").bind(username).fetch_one(&app.db).await?;
+    Ok(account || app.lib.root.stat(&format!("{}/{username}", crate::storage::FILES)).is_ok())
 }
 
 fn check_password(password: &str) -> AppResult<()> {
@@ -117,10 +128,16 @@ fn check_password(password: &str) -> AppResult<()> {
     Ok(())
 }
 
-async fn create_user(app: &App, username: &str, password: String, is_admin: bool) -> AppResult<Uuid> {
-    check_new_account(username, &password)?;
+pub(crate) async fn create_user(app: &App, username: &str, password: Option<String>, is_admin: bool) -> AppResult<Uuid> {
+    check_name(username)?;
     let id = Uuid::now_v7();
-    let hash = hash_password(password).await?;
+    let hash = match password {
+        Some(p) => {
+            check_password(&p)?;
+            Some(hash_password(p).await?)
+        }
+        None => None,
+    };
     sqlx::query("INSERT INTO users (id, username, password_hash, is_admin) VALUES ($1, $2, $3, $4)")
         .bind(id)
         .bind(username)
@@ -139,7 +156,7 @@ async fn create_user(app: &App, username: &str, password: String, is_admin: bool
     Ok(id)
 }
 
-async fn start_session(app: &App, user: Uuid) -> AppResult<CookieJar> {
+pub(crate) async fn start_session(app: &App, user: Uuid) -> AppResult<CookieJar> {
     let token = random_token();
     sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '30 days')")
         .bind(token_hash(&token))
@@ -155,13 +172,15 @@ async fn start_session(app: &App, user: Uuid) -> AppResult<CookieJar> {
     Ok(CookieJar::new().add(cookie))
 }
 
-async fn no_users(app: &App) -> AppResult<bool> {
+pub(crate) async fn no_users(app: &App) -> AppResult<bool> {
     let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM users").fetch_one(&app.db).await?;
     Ok(n == 0)
 }
 
 pub async fn setup_status(State(app): State<App>) -> AppResult<Json<Value>> {
-    Ok(Json(json!({ "needed": no_users(&app).await?, "signup": signup_open(&app).await? })))
+    let s = signin::switches(&app.db).await?;
+    Ok(Json(json!({ "needed": no_users(&app).await?, "signup": s.open_signup, "password": s.password, "passkeys": s.passkeys,
+                    "invites": s.invites, "providers": sso::buttons(&app.db).await? })))
 }
 
 #[derive(Deserialize)]
@@ -188,7 +207,7 @@ pub async fn setup(
         app.limiter.hit(&ip, throttle::TOKEN_IP);
         return Err(unauthorized("bad_setup_code"));
     }
-    let id = create_user(&app, &r.username.trim().to_lowercase(), r.password, true).await?;
+    let id = create_user(&app, &r.username.trim().to_lowercase(), Some(r.password), true).await?;
     Ok((start_session(&app, id).await?, Json(json!({ "ok": true }))).into_response())
 }
 
@@ -253,14 +272,17 @@ pub async fn login(
         app.limiter.hit(&account, throttle::LOGIN_ACCOUNT);
         unauthorized(code)
     };
-    let row: Option<(Uuid, String, String, Option<String>, Option<i64>)> = sqlx::query_as(
+    if !signin::switches(&app.db).await?.password {
+        return Err(bad("password_off"));
+    }
+    let row: Option<(Uuid, String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT id, username, password_hash, totp_secret, totp_last_step FROM users WHERE lower(username) = lower($1) AND NOT disabled",
     )
     .bind(r.username.trim())
     .fetch_optional(&app.db)
     .await?;
     // an unknown name costs the same time as a wrong password
-    let hash = row.as_ref().map_or_else(|| app.dummy_hash.clone(), |r| r.2.clone());
+    let hash = row.as_ref().and_then(|r| r.2.clone()).unwrap_or_else(|| app.dummy_hash.clone());
     let ok = verify_password(r.password, hash).await?;
     let Some((id, username, _, secret, last)) = row.filter(|_| ok) else { return Err(fail("bad_login")) };
     if let Some(secret) = secret {
@@ -302,15 +324,27 @@ pub async fn logout(State(app): State<App>, headers: HeaderMap) -> AppResult<Res
 }
 
 pub async fn me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
-    let (email, notify): (Option<String>, bool) = sqlx::query_as("SELECT email, notify_email FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
+    let (email, notify, has_password): (Option<String>, bool, bool) =
+        sqlx::query_as("SELECT email, notify_email, password_hash IS NOT NULL FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
+    let s = signin::switches(&app.db).await?;
     Ok(Json(json!({ "username": u.username, "is_admin": u.is_admin, "totp": u.totp_on, "email": email, "notify_email": notify,
-                    "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": app.mailer.is_some() })))
+                    "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": app.mailer.is_some(),
+                    "has_password": has_password, "password_login": s.password, "passkey_login": s.passkeys, "totp_allowed": s.totp })))
 }
 
-async fn confirm_password(app: &App, user: &User, password: String) -> AppResult<()> {
+/// Before changing how an account is protected. One without a password must have signed in just now.
+pub(crate) async fn confirm(app: &App, user: &User, headers: &HeaderMap, password: String) -> AppResult<()> {
+    let (hash,): (Option<String>,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = $1").bind(user.id).fetch_one(&app.db).await?;
+    let Some(hash) = hash else {
+        let token = CookieJar::from_headers(headers).get(COOKIE).map(|c| token_hash(c.value())).unwrap_or_default();
+        let (fresh,): (bool,) = sqlx::query_as("SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1 AND created_at > now() - interval '10 minutes')")
+            .bind(token)
+            .fetch_one(&app.db)
+            .await?;
+        return if fresh { Ok(()) } else { Err(bad("sign_in_again")) };
+    };
     let key = throttle::account_key("confirm", &user.username);
     app.limiter.check(&key, throttle::LOGIN_ACCOUNT)?;
-    let (hash,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = $1").bind(user.id).fetch_one(&app.db).await?;
     if !verify_password(password, hash).await? {
         app.limiter.hit(&key, throttle::LOGIN_ACCOUNT);
         return Err(bad("wrong_password"));
@@ -320,6 +354,7 @@ async fn confirm_password(app: &App, user: &User, password: String) -> AppResult
 
 #[derive(Deserialize)]
 pub struct PasswordReq {
+    #[serde(default)]
     current: String,
     new: String,
 }
@@ -327,7 +362,7 @@ pub struct PasswordReq {
 /// Also signs out every other device.
 pub async fn change_password(State(app): State<App>, Auth(u): Auth, headers: HeaderMap, Json(r): Json<PasswordReq>) -> AppResult<Json<Value>> {
     check_password(&r.new)?;
-    confirm_password(&app, &u, r.current).await?;
+    confirm(&app, &u, &headers, r.current).await?;
     let hash = hash_password(r.new).await?;
     sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(u.id).bind(hash).execute(&app.db).await?;
     let keep = CookieJar::from_headers(&headers).get(COOKIE).map(|c| token_hash(c.value())).unwrap_or_default();
@@ -338,6 +373,9 @@ pub async fn change_password(State(app): State<App>, Auth(u): Auth, headers: Hea
 pub async fn totp_setup(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     if u.totp_on {
         return Err(conflict("totp_already_on"));
+    }
+    if !signin::switches(&app.db).await?.totp {
+        return Err(bad("totp_off"));
     }
     let secret = Secret::generate().to_base32();
     sqlx::query("UPDATE users SET totp_pending = $2 WHERE id = $1")
@@ -376,11 +414,12 @@ pub async fn totp_enable(State(app): State<App>, Auth(u): Auth, Json(r): Json<Co
 
 #[derive(Deserialize)]
 pub struct DisableReq {
+    #[serde(default)]
     password: String,
 }
 
-pub async fn totp_disable(State(app): State<App>, Auth(u): Auth, Json(r): Json<DisableReq>) -> AppResult<Json<Value>> {
-    confirm_password(&app, &u, r.password).await?;
+pub async fn totp_disable(State(app): State<App>, Auth(u): Auth, headers: HeaderMap, Json(r): Json<DisableReq>) -> AppResult<Json<Value>> {
+    confirm(&app, &u, &headers, r.password).await?;
     sqlx::query("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = NULL, totp_recovery = '{}' WHERE id = $1")
         .bind(u.id)
         .execute(&app.db)
@@ -427,7 +466,7 @@ pub async fn remove_app_password(State(app): State<App>, Auth(u): Auth, Path(id)
     Ok(Json(json!({ "ok": true })))
 }
 
-fn admin(u: &User) -> AppResult<()> {
+pub(crate) fn admin(u: &User) -> AppResult<()> {
     if u.is_admin { Ok(()) } else { Err(forbidden()) }
 }
 
@@ -458,7 +497,7 @@ pub struct NewUserReq {
 
 pub async fn add_user(State(app): State<App>, Auth(u): Auth, Json(r): Json<NewUserReq>) -> AppResult<Json<Value>> {
     admin(&u)?;
-    create_user(&app, &r.username.trim().to_lowercase(), r.password, false).await?;
+    create_user(&app, &r.username.trim().to_lowercase(), Some(r.password), false).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -481,6 +520,9 @@ pub async fn edit_user(State(app): State<App>, Auth(u): Auth, Path(name): Path<S
         check_password(&password)?;
         let hash = hash_password(password).await?;
         sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(id).bind(hash).execute(&app.db).await?;
+        // recovering an account: whatever someone else may have added to it goes too
+        sqlx::query("DELETE FROM passkeys WHERE user_id = $1").bind(id).execute(&app.db).await?;
+        sqlx::query("DELETE FROM identities WHERE user_id = $1").bind(id).execute(&app.db).await?;
     }
     if r.reset_2fa {
         reset_2fa(&app.db, &name).await?;
@@ -504,33 +546,12 @@ pub async fn reset_2fa(db: &sqlx::PgPool, username: &str) -> Result<bool, sqlx::
     Ok(done.rows_affected() == 1)
 }
 
-async fn signup_open(app: &App) -> AppResult<bool> {
-    let v: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = 'open_signup'").fetch_optional(&app.db).await?;
-    Ok(v.is_some_and(|v| v.0 == "true"))
-}
-
-#[derive(Deserialize)]
-pub struct SettingsReq {
-    open_signup: bool,
-}
-
-pub async fn get_settings(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
-    admin(&u)?;
-    Ok(Json(json!({ "open_signup": signup_open(&app).await? })))
-}
-
-pub async fn set_settings(State(app): State<App>, Auth(u): Auth, Json(r): Json<SettingsReq>) -> AppResult<Json<Value>> {
-    admin(&u)?;
-    sqlx::query("INSERT INTO settings (key, value) VALUES ('open_signup', $1) ON CONFLICT (key) DO UPDATE SET value = $1")
-        .bind(r.open_signup.to_string())
-        .execute(&app.db)
-        .await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
 /// A link that lets one person make an account, for 7 days.
 pub async fn invite(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     admin(&u)?;
+    if !signin::switches(&app.db).await?.invites {
+        return Err(bad("invites_off"));
+    }
     let token = random_token();
     sqlx::query("INSERT INTO invites (token_hash, expires_at) VALUES ($1, now() + interval '7 days')")
         .bind(token_hash(&token))
@@ -567,14 +588,15 @@ pub async fn signup(
         .bind(&invite)
         .fetch_optional(&app.db)
         .await?;
-    if invited.is_none() && !signup_open(&app).await? {
+    let s = signin::switches(&app.db).await?;
+    if !s.password || (invited.filter(|_| s.invites).is_none() && !s.open_signup) {
         return Err(forbidden());
     }
     // a folder left by someone else (or put there by hand) must not be claimed by whoever picks the name
     if app.lib.root.stat(&format!("{}/{username}", crate::storage::FILES)).is_ok() {
         return Err(conflict("already_exists"));
     }
-    let id = create_user(&app, &username, r.password, false).await?;
+    let id = create_user(&app, &username, Some(r.password), false).await?;
     sqlx::query("DELETE FROM invites WHERE token_hash = $1").bind(&invite).execute(&app.db).await?;
     Ok((start_session(&app, id).await?, Json(json!({ "ok": true }))).into_response())
 }

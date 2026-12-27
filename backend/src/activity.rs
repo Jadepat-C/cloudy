@@ -72,6 +72,7 @@ async fn write(db: &PgPool, node: &Node, actor_id: Option<Uuid>, actor: &str, ac
             .bind(detail)
             .execute(db)
             .await?;
+        crate::webhook::queue(db, node.id, actor, action, detail).await?;
         // someone else changed a file in your folder
         if let Some(actor_id) = actor_id
             && !matches!(action, "shared" | "link_created")

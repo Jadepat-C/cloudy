@@ -1,16 +1,21 @@
-import { StrictMode, useCallback, useEffect, useState } from 'react'
+import { lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Account } from './Account'
-import { api, features, type Me, type Shared } from './api'
+import { api, codeText, features, type Me, type Shared, type SignInOptions } from './api'
 import { Editor } from './Editor'
 import { Inbox, type Notifications } from './Inbox'
 import { SignIn } from './Auth'
 import { Files } from './Files'
+import { Notes } from './Notes'
+import { lockPrivate, Private } from './Private'
 import { Photos, Search } from './Find'
 import './index.css'
 import { Items } from './Lists'
 import { Public } from './Public'
 import { Trash } from './Trash'
+
+// loaded only when a PDF is being changed
+const PdfTools = lazy(() => import('./PdfTools'))
 
 // the address holds the place: #/files/a/b, #/s/<id>/a, #/shared, #/trash, #/link/<token>
 function useHash() {
@@ -34,7 +39,7 @@ function SharedFiles({ root, dir }: { root: string; dir: string }) {
 function App() {
   const [me, setMe] = useState<Me | null>(null)
   const [state, setState] = useState<'loading' | 'setup' | 'out' | 'in'>('loading')
-  const [signup, setSignup] = useState(false)
+  const [options, setOptions] = useState<SignInOptions>({ needed: false, signup: false, password: true, passkeys: false, invites: true, providers: [] })
   const { page, rest } = useHash()
 
   const refresh = useCallback(async () => {
@@ -45,9 +50,9 @@ function App() {
       setMe(me)
       setState('in')
     } catch {
-      const s = await api<{ needed: boolean; signup: boolean }>('/setup').catch(() => ({ needed: false, signup: false }))
-      setSignup(s.signup)
-      setState(s.needed ? 'setup' : 'out')
+      const s = await api<SignInOptions>('/setup').catch(() => null)
+      if (s) setOptions(s)
+      setState(s?.needed ? 'setup' : 'out')
     }
   }, [])
 
@@ -70,9 +75,16 @@ function App() {
 
   if (page === 'link') return <Public token={rest[0] ?? ''} />
   if (state === 'loading') return null
-  if (state !== 'in' || !me) return <SignIn setup={state === 'setup'} signup={signup} invite={page === 'invite' ? (rest[0] ?? '') : ''} onDone={refresh} />
+  if (state !== 'in' || !me) return <SignIn setup={state === 'setup'} options={options} invite={page === 'invite' ? (rest[0] ?? '') : ''} failed={page === 'sso' ? codeText(rest[0] ?? '') : ''} onDone={refresh} />
 
+  if (page === 'files' && rest[0] === 'Private.encrypted') location.hash = '#/private'
   if (page === 'edit') return <Editor node={rest[0] ?? ''} />
+  if (page === 'pdf')
+    return (
+      <Suspense fallback={<p className="p-6">Loading…</p>}>
+        <PdfTools key={rest[0]} id={rest[0] ?? ''} />
+      </Suspense>
+    )
 
   const tab = (name: string, label: string, also: string[] = []) => (
     <a href={`#/${name}`} className={`rounded-md px-3 py-1.5 text-sm whitespace-nowrap ${[name, ...also].includes(page) ? 'bg-accent text-white' : 'hover:bg-paper'}`}>
@@ -86,6 +98,8 @@ function App() {
         <span className="mr-2 hidden text-lg font-semibold sm:inline">Cloudy</span>
         {tab('files', 'Files')}
         {tab('photos', 'Photos')}
+        {tab('notes', 'Notes')}
+        {tab('private', 'Private')}
         {tab('shared', 'Shared', ['s'])}
         {tab('favourites', 'Favourites', ['tag'])}
         {tab('trash', 'Trash')}
@@ -101,13 +115,17 @@ function App() {
             if (q) location.hash = `#/search/${encodeURIComponent(q)}`
           }}
         >
-          <input className="field !py-1 !text-sm md:!w-40 lg:!w-56" type="search" name="q" placeholder="Search" aria-label="Search names and contents" />
+          <input className="field !py-1 !text-sm md:!w-32 lg:!w-40" type="search" name="q" placeholder="Search" aria-label="Search names and contents" />
         </form>
-        <button className="btn whitespace-nowrap" onClick={() => api('/logout', {}).then(refresh)}>
+        <button className="btn whitespace-nowrap" onClick={() => (lockPrivate(), api('/logout', {}).then(refresh))}>
           Sign out
         </button>
       </header>
-      {page === 'photos' ? (
+      {page === 'private' ? (
+        <Private me={me} />
+      ) : page === 'notes' ? (
+        <Notes id={rest[0] ?? ''} />
+      ) : page === 'photos' ? (
         <Photos />
       ) : page === 'search' ? (
         <Search text={rest.join('/')} />
@@ -115,8 +133,8 @@ function App() {
         <Inbox onRead={read} />
       ) : page === 'trash' ? (
         <Trash />
-      ) : page === 'account' ? (
-        <Account me={me} refresh={refresh} />
+      ) : page === 'account' || page === 'sso' ? (
+        <Account me={me} refresh={refresh} notice={page === 'sso' ? codeText(rest[0] ?? '') : ''} />
       ) : page === 'shared' ? (
         <Items title="Shared with me" url="/shared" empty="Nothing has been shared with you." />
       ) : page === 'favourites' ? (

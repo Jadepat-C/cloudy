@@ -497,6 +497,10 @@ async fn transfer(app: &App, u: &User, segs: &[String], headers: &HeaderMap, is_
         AppError::Code(StatusCode::PRECONDITION_FAILED, _) => Ok(()),
         e => Err(e),
     })?;
+    // refused before anything is moved aside to make room
+    if crate::private::is_private(&from) || crate::private::is_private(&to) {
+        return Err(LibError::Private.into());
+    }
     let source = app.lib.get(&from).await?;
     if from == to || access::is_under(&to, &from) || access::is_under(&from, &to) {
         return Err(forbidden());
@@ -558,6 +562,10 @@ async fn transfer(app: &App, u: &User, segs: &[String], headers: &HeaderMap, is_
 
 /// Copies a file's content (a reflink where possible), keeping its modification time.
 async fn copy_one(app: &App, from: &Node, to: &str) -> AppResult<()> {
+    // an encrypted file would pass the check on writing, so copies are refused here
+    if crate::private::is_private(&from.path) || crate::private::is_private(to) {
+        return Err(LibError::Private.into());
+    }
     let id = Uuid::new_v4().to_string();
     let (root, source, tmp) = (app.lib.root.clone(), format!("{FILES}/{}", from.path), format!("{TMP}/{id}"));
     tokio::task::spawn_blocking(move || root.copy_file(&source, &tmp)).await.map_err(anyhow::Error::from)??;

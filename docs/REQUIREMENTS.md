@@ -68,6 +68,15 @@ v1 means all four phases. Nextcloud can be switched off after phase 2, once the 
 3. **Find and view:** previews, gallery, video, search, OCR.
    Done when: a Thai phrase inside a scanned PDF is found, and indexing does not slow browsing noticeably.
 4. **The rest:** notes, PDF tools, custom roles, passkeys and SSO, webhooks, Google Drive import, private folder.
+   Done when:
+   - SSO: someone signs in through an OpenID Connect provider; no admin can switch off the last way to sign in.
+   - Passkeys: someone signs in with a passkey and no password; a passkey that did not verify the person is refused.
+   - Custom roles: a role made by an admin can be shared with, and editing it changes what its holders can do.
+   - Webhooks: a change reaches the address signed, and never names a file the hook's owner can't see.
+   - Notes: written in the browser, saved as `.md` files; two people editing never silently lose text.
+   - PDF tools: annotate, fill, sign, merge and split, with Thai text readable in the saved file.
+   - Google Drive import: files and Google documents arrive; the Drive is only read.
+   - Private folder: the server only ever holds ciphertext; a damaged or cut-off file is detected.
 
 ## Confirmed assumptions
 - OnlyOffice instead of our own editors.

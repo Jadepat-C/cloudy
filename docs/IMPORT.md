@@ -37,3 +37,22 @@ list what did not come over. Then `docker compose start app`.
 
 Running it again is safe: identical files are left alone, a file that is newer in Nextcloud becomes a new version, and
 a file that is newer in Cloudy is kept. Shares you removed in Cloudy come back if you pass `--shares` again.
+
+## Google Drive
+Copies the files a person **owns** into `Google Drive` in their folder. The Drive is only read.
+
+**Once, by an administrator**, in the [Google Cloud console](https://console.cloud.google.com/):
+1. Make a project and enable the **Google Drive API**.
+2. Set up the OAuth consent screen (External), and add each person who will import as a **test user**.
+3. Make credentials → **OAuth client ID** → *Web application*, with the redirect address shown under
+   Account → Import from Google Drive.
+4. Paste the client ID and secret there.
+
+Then each person presses **Sign in to Google and import**. Google warns that the app is unverified; that is your own.
+
+- Documents, spreadsheets, slides and drawings arrive as `.docx`, `.xlsx`, `.pptx` and `.png`. Google won't export
+  one larger than 10 MB; forms and sites can't be exported. Each is listed as a problem.
+- Files merely shared with the person, shortcuts, old versions, comments and sharing are not brought over.
+- Running it again copies what is new or changed; a changed file keeps the earlier one as a version. Nothing deleted
+  in Drive is deleted here.
+- A restart of Cloudy stops an import; start it again.

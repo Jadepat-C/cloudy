@@ -25,7 +25,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::{activity, auth, dav, error::AppResult, files, index, inbox, office, public, share, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter};
+use crate::{activity, auth, dav, error::AppResult, files, index, inbox, gdrive, notes, office, private, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Config {
@@ -88,6 +88,9 @@ pub struct Config {
     /// Let people convert videos their browser can't play. Takes a lot of processor time.
     #[arg(long, env = "VIDEO_CONVERT", default_value_t = false, action = clap::ArgAction::Set)]
     pub video_convert: bool,
+    /// For tests: a stand-in for Google's servers.
+    #[arg(long, env = "GOOGLE_BASE_URL", hide = true)]
+    pub google_base: Option<String>,
     /// Languages for reading text in scans and photos, as tesseract names them.
     #[arg(long, env = "OCR_LANGUAGES", default_value = "eng+tha")]
     pub ocr_languages: String,
@@ -123,6 +126,8 @@ pub struct App {
     pub(crate) mailer: Option<Arc<inbox::Mailer>>,
     pub(crate) offered: Arc<index::Offered>,
     pub(crate) converting: Arc<index::Converting>,
+    pub(crate) editing: Arc<notes::Editing>,
+    pub(crate) imports: Arc<gdrive::Imports>,
 }
 
 /// Releases an upload when dropped.
@@ -379,12 +384,15 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         busy_uploads: Default::default(),
         offered: Default::default(),
         converting: Default::default(),
+        editing: Default::default(),
+        imports: Default::default(),
     };
     let report = app.lib.scan().await?;
     tracing::info!(?report, "scanned the data folder");
     tokio::spawn(watch(app.clone()));
     tokio::spawn(housekeeping(app.clone()));
     tokio::spawn(index::run(app.clone()));
+    tokio::spawn(webhook::run(app.clone()));
     let collecting = app.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -425,7 +433,18 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/users", get(auth::list_users))
         .route("/admin/users", post(auth::add_user))
         .route("/admin/users/{name}", post(auth::edit_user))
-        .route("/admin/settings", get(auth::get_settings).post(auth::set_settings))
+        .route("/admin/signin", get(signin::get).post(signin::set))
+        .route("/admin/sso", post(sso::add))
+        .route("/admin/sso/{id}", post(sso::change).delete(sso::remove))
+        .route("/auth/sso/start", get(sso::start))
+        .route("/auth/sso/callback", get(sso::callback))
+        .route("/me/sso", get(sso::mine).post(sso::link))
+        .route("/me/sso/{id}", delete(sso::unlink))
+        .route("/me/passkeys", get(passkey::mine).post(passkey::add_finish))
+        .route("/me/passkeys/begin", post(passkey::add_begin))
+        .route("/me/passkeys/{id}", delete(passkey::remove))
+        .route("/auth/passkey/begin", post(passkey::login_begin))
+        .route("/auth/passkey", post(passkey::login_finish))
         .route("/admin/invites", post(auth::invite))
         .route("/signup", post(auth::signup))
         .route("/shared", get(share::shared_with_me))
@@ -434,6 +453,21 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/nodes/{node}/mark", post(share::mark))
         .route("/marked", get(share::marked))
         .route("/grants/{id}", delete(share::remove_grant))
+        .route("/roles", get(share::roles))
+        .route("/private", get(private::list).post(private::set_keys))
+        .route("/private/{node}", axum::routing::put(private::rename))
+        .route("/import/google", get(gdrive::status).post(gdrive::start))
+        .route("/import/google/client", post(gdrive::configure))
+        .route("/import/google/callback", get(gdrive::callback))
+        .route("/pdf/{node}", get(notes::pdf_open).put(notes::pdf_save).layer(DefaultBodyLimit::disable()))
+        .route("/notes", get(index::notes).post(notes::create))
+        // room for the largest note once written as JSON
+        .route("/notes/{node}", get(notes::open).put(notes::save).layer(DefaultBodyLimit::max(14 << 20)))
+        .route("/admin/webhooks", get(webhook::list).post(webhook::add))
+        .route("/admin/webhooks/{id}", delete(webhook::remove))
+        .route("/admin/webhooks/{id}/test", post(webhook::test))
+        .route("/admin/roles", post(share::put_role))
+        .route("/admin/roles/{id}", delete(share::remove_role))
         .route("/links/{id}", delete(share::remove_link))
         .route("/groups", get(share::groups).post(share::put_group))
         .route("/groups/{name}", delete(share::remove_group))

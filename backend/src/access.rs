@@ -56,6 +56,10 @@ pub async fn access(app: &App, u: &User, path: &str) -> AppResult<u8> {
     if is_under(path, &u.username) {
         return Ok(ALL);
     }
+    // nobody else gets at a private folder, however they came by rights on something around it
+    if crate::private::is_private(path) {
+        return Ok(0);
+    }
     let rows: Vec<(Vec<String>,)> = sqlx::query_as(
         "SELECT g.perms FROM grants g JOIN nodes n ON n.id = g.node_id
          WHERE n.trash_id IS NULL AND (n.path = $2 OR starts_with($2, n.path || '/'))

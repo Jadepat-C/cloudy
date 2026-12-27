@@ -55,7 +55,7 @@ async fn catch_up(app: &App) -> sqlx::Result<()> {
                 CASE WHEN lower(substring(n.name from '\\.([^.]*)$')) = ANY($2) THEN 0 ELSE 2 END,
                 COALESCE(lower(substring(n.name from '\\.([^.]*)$')) = ANY($3), false)
          FROM nodes n LEFT JOIN derived d ON d.node_id = n.id
-         WHERE NOT n.is_dir AND n.trash_id IS NULL AND (d.node_id IS NULL OR d.mtime_ns <> n.mtime_ns OR d.size <> n.size)
+         WHERE NOT n.is_dir AND n.trash_id IS NULL AND split_part(n.path, '/', 2) <> 'Private.encrypted' AND (d.node_id IS NULL OR d.mtime_ns <> n.mtime_ns OR d.size <> n.size)
          ON CONFLICT (node_id) DO UPDATE SET mtime_ns = excluded.mtime_ns, size = excluded.size, thumb = excluded.thumb,
             text_state = excluded.text_state, slow = excluded.slow, thumb_tries = 0, text_tries = 0, body = NULL, ocr = false, taken = NULL,
             width = NULL, height = NULL",
@@ -332,7 +332,7 @@ async fn readable(app: &App, u: &User) -> sqlx::Result<Vec<String>> {
 }
 
 /// SQL for "this node is in one of the folders in $1", leaving out the top folders themselves.
-const VISIBLE: &str = "n.trash_id IS NULL AND strpos(n.path, '/') > 0
+const VISIBLE: &str = "n.trash_id IS NULL AND strpos(n.path, '/') > 0 AND split_part(n.path, '/', 2) <> 'Private.encrypted'
     AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS r(p) WHERE n.path = r.p OR starts_with(n.path, r.p || '/'))";
 
 #[derive(sqlx::FromRow)]
@@ -508,4 +508,20 @@ pub async fn start_convert(State(app): State<App>, Auth(u): Auth, Path(node): Pa
         });
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Every Markdown file this person can open, the latest first.
+pub async fn notes(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
+    let sql = format!(
+        "SELECT n.id, n.path, n.parent, n.name, n.is_dir, n.size, n.ino, n.mtime_ns, n.btime_ns, false AS thumb, NULL::text AS body
+         FROM nodes n WHERE {VISIBLE} AND NOT n.is_dir AND lower(n.name) LIKE '%.md' ORDER BY n.mtime_ns DESC LIMIT 500"
+    );
+    let rows: Vec<Found> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(readable(&app, &u).await?).fetch_all(&app.db).await?;
+    let mut out = Vec::new();
+    for f in rows {
+        if let Some(v) = show(&app, &u, &f.node, false).await?.filter(|v| v["download"] == true) {
+            out.push(v);
+        }
+    }
+    Ok(Json(Value::Array(out)))
 }

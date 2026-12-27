@@ -3,6 +3,7 @@
 //! One lock serialises every change and the rescan, so a rescan never mistakes a half-finished operation of our own
 //! for an outside edit. A crash between the disk step and the database step is repaired by the next rescan.
 
+use crate::private;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
@@ -28,6 +29,8 @@ pub enum LibError {
     BadName,
     #[error("the data folder's marker is missing: is the disk mounted?")]
     NotMounted,
+    #[error("the private folder only holds encrypted files, and nothing moves into or out of it")]
+    Private,
     #[error(transparent)]
     Io(std::io::Error),
     #[error(transparent)]
@@ -163,6 +166,9 @@ impl Library {
 
     pub async fn mkdir(&self, path: &str) -> Result<Node> {
         check_path(path)?;
+        if private::is_private(path) {
+            return Err(LibError::Private);
+        }
         let _guard = self.lock.lock().await;
         self.root.mkdir(&disk(path))?;
         let meta = self.root.stat(&disk(path))?;
@@ -224,7 +230,21 @@ impl Library {
         Ok(node)
     }
 
+    /// The one folder `mkdir` won't make (see `private`).
+    pub async fn make_private_folder(&self, path: &str) -> Result<()> {
+        let _guard = self.lock.lock().await;
+        self.ensure_parents(&format!("{path}/x")).await
+    }
+
     async fn commit_locked(&self, tmp: &str, path: &str, keep: bool) -> Result<Node> {
+        // every way a file arrives ends here
+        if private::is_private(path) {
+            let mut start = [0; 8];
+            let encrypted = std::io::Read::read_exact(&mut self.root.open_read(tmp)?, &mut start).is_ok() && &start == private::MAGIC;
+            if !private::takes(path) || !encrypted {
+                return Err(LibError::Private);
+            }
+        }
         // the folder may have been deleted or moved while the upload ran
         self.ensure_parents(path).await?;
         // first record any edit made on the server, so it isn't silently overwritten
@@ -324,6 +344,9 @@ impl Library {
         if to == from || to.starts_with(&format!("{from}/")) {
             return Err(LibError::BadName);
         }
+        if private::is_private(from) || private::is_private(to) {
+            return Err(LibError::Private);
+        }
         let _guard = self.lock.lock().await;
         self.get(from).await?;
         self.root.rename_new(&disk(from), &disk(to))?;
@@ -357,6 +380,10 @@ impl Library {
 
     pub async fn trash(&self, path: &str) -> Result<Uuid> {
         check_path(path)?;
+        // what is in it can be deleted; the folder itself stays where it is
+        if private::is_private(path) && (path.split('/').count() == 2 || private::is_keys(path)) {
+            return Err(LibError::Private);
+        }
         let _guard = self.lock.lock().await;
         let node = self.get(path).await?;
         let (size,): (i64,) = sqlx::query_as(

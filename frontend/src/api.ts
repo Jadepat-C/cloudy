@@ -37,11 +37,45 @@ const messages: Record<string, string> = {
   not_mounted: 'The storage disk is not available.',
   no_such_user: 'There is no such person.',
   no_such_group: 'There is no such group.',
+  no_such_role: 'That role no longer exists.',
+  bad_url: 'That is not a web address.',
+  private_folder: 'The private folder only holds files encrypted on its own page, and nothing is moved into or out of it.',
+  private_folder_exists: 'The private folder is already set up. Reload the page.',
+  private_folder_in_use: 'There is already a folder called Private.encrypted with files in it. Rename it first.',
+  cant_share_this: "This can't be shared.",
+  import_started: 'The import has started; progress is shown below.',
+  import_running: 'An import is already running.',
+  google_not_set_up: 'Google import is not set up.',
+  too_big_to_edit: 'This file is too big to edit here.',
+  not_utf8: "This file isn't UTF-8 text, so it can't be edited here.",
   bad_email: 'That is not an email address.',
   not_a_document: "That file can't be opened in the editor.",
   not_yourself: 'Use the settings above for your own account.',
+  password_off: 'Password sign-in is switched off.',
+  passkeys_off: 'Passkeys are switched off.',
+  passkey_refused: 'That passkey was not accepted.',
+  would_lock_out: 'No administrator could sign in any more. Set up another way for one first.',
+  last_way_in: "That is your only way to sign in.",
+  sign_in_again: 'For your safety, sign out and in again first, then retry.',
+  totp_off: 'Two-factor sign-in is switched off on this server.',
+  invites_off: 'Invites are switched off.',
+  sso_issuer_https: 'The provider address must start with https://',
+  sso_incomplete: 'Fill in the address, client ID and secret.',
+  sso_unreachable: "The sign-in provider can't be reached.",
+  sso_trust_multitenant: "This provider serves many organisations, so its addresses can't be trusted.",
+  sso_off: 'That way of signing in is switched off.',
+  sso_failed: 'Signing in did not work. Try again.',
+  no_account: 'There is no account for you here. Ask for an invite, or connect the provider from your Account page.',
+  account_disabled: 'This account is deactivated.',
+  email_unverified: 'The provider did not confirm your email address.',
+  domain_not_allowed: "Your email domain isn't allowed here.",
+  linked_elsewhere: 'That provider account is already connected to someone else.',
+  linked: 'Connected.',
+  expired: 'That took too long. Try again.',
+  cancelled: 'Signing in was cancelled.',
 }
-export const errorText = (e: unknown) => (e instanceof ApiError ? (messages[e.code] ?? `Something went wrong (${e.code}).`) : 'Something went wrong.')
+export const codeText = (code: string) => messages[code] ?? `Something went wrong (${code}).`
+export const errorText = (e: unknown) => (e instanceof ApiError ? codeText(e.code) : 'Something went wrong.')
 export const fail = (e: unknown) => alert(errorText(e))
 
 export type Node = { id: string; path: string; name: string; is_dir: boolean; size: number; modified: number; favourite?: boolean; tags?: string[]; thumb?: boolean }
@@ -51,7 +85,8 @@ export type Perm = 'read' | 'download' | 'comment' | 'write' | 'share'
 export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null }
 export type Trashed = { id: string; path: string; name: string; is_dir: boolean; size: number; deleted: number }
 export type Version = { id: string; size: number; created: number }
-export type Me = { username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean }
+export type Me = { username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean; has_password: boolean; password_login: boolean; passkey_login: boolean; totp_allowed: boolean }
+export type SignInOptions = { needed: boolean; signup: boolean; password: boolean; passkeys: boolean; invites: boolean; providers: { id: string; label: string }[] }
 
 /** What this server can do; set once someone is signed in. */
 export const features = { office: false, videoConvert: false }

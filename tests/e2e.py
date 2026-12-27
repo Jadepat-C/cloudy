@@ -71,6 +71,74 @@ def start_worker():
     subprocess.run(["docker", "run", "-d", "--name", "cloudy-e2e-worker", "--network", "host", "--read-only", "--tmpfs", "/tmp:mode=1777",
                     "--cap-drop", "ALL", "-e", f"BIND_ADDR=127.0.0.1:{WORKER}", "cloudy-worker:local"], check=True, capture_output=True)
 
+# a stand-in identity provider: the "code" it is given back says who signed in
+class Provider(http.server.BaseHTTPRequestHandler):
+    def answer(self, d, status=200):
+        body = json.dumps(d).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        self.answer({"issuer": IDP, "authorization_endpoint": IDP + "/authorize", "token_endpoint": IDP + "/token"})
+    def do_POST(self):
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+        if self.headers.get("Authorization") != "Basic " + base64.b64encode(b"cloudy:idp-secret").decode():
+            return self.answer({"error": "invalid_client"}, 401)
+        claims = json.loads(base64.urlsafe_b64decode(form["code"]))
+        if claims.pop("challenge") != base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).decode().rstrip("="):
+            return self.answer({"error": "invalid_grant"}, 400)
+        part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+        self.answer({"id_token": f"{part({'alg': 'RS256'})}.{part(dict(claims, iss=IDP, aud='cloudy', exp=int(time.time()) + 60))}.sig"})
+    def log_message(self, *a): pass
+
+_idp = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+IDP = f"http://127.0.0.1:{_idp.server_port}"
+threading.Thread(target=_idp.serve_forever, daemon=True).start()
+
+# a stand-in for Google
+DRIVE_FOLDER = "application/vnd.google-apps.folder"
+def drive_file(i, name, parents, body=None, mime="text/plain", **more):
+    e = dict(id=i, name=name, parents=parents, mimeType=mime, modifiedTime="2025-03-04T05:06:07.000Z", **more)
+    if body is not None: e.update(size=str(len(body)), sha256Checksum=hashlib.sha256(body).hexdigest())
+    return e, body
+
+GDOC = "application/vnd.google-apps."
+DRIVE = [drive_file("d2", "inner", ["d1"], mime=DRIVE_FOLDER), drive_file("d1", "Trips/2025", ["root"], mime=DRIVE_FOLDER),
+         drive_file("f1", "note.txt", ["d2"], b"hello from drive"), drive_file("f2", "note.txt", ["d2"], b"a second one"),
+         drive_file("f3", "Plan", ["d1"], mime=GDOC + "document"), drive_file("f4", "Survey", ["root"], mime=GDOC + "form"),
+         drive_file("f5", "Huge", ["root"], mime=GDOC + "spreadsheet"), drive_file("f6", "bad.bin", ["root"], b"not what was promised")]
+google_asked = []
+
+class Google(http.server.BaseHTTPRequestHandler):
+    def send(self, body, status=200):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        google_asked.append(dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode())))
+        self.send(json.dumps({"access_token": "t", "refresh_token": "r", "expires_in": 3600}).encode())
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path); q = dict(urllib.parse.parse_qsl(u.query))
+        if self.headers.get("Authorization") != "Bearer t": return self.send(b"{}", 401)
+        parts = u.path.split("/")[4:]
+        if not parts:
+            i = int(q.get("pageToken") or 0)
+            page = {"files": [e for e, _ in DRIVE[i:i + 3]]}
+            if i + 3 < len(DRIVE): page["nextPageToken"] = str(i + 3)
+            return self.send(json.dumps(page).encode())
+        e, body = next(x for x in DRIVE if x[0]["id"] == parts[0])
+        if parts[1:] == ["export"]:
+            if e["id"] == "f5": return self.send(json.dumps({"error": {"errors": [{"reason": "exportSizeLimitExceeded"}]}}).encode(), 403)
+            return self.send(b"exported " + q["mimeType"].encode())
+        self.send(b"something else entirely" if e["id"] == "f6" else body)
+    def log_message(self, *a): pass
+
+_google = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Google)
+GOOGLE = f"http://127.0.0.1:{_google.server_port}"
+threading.Thread(target=_google.serve_forever, daemon=True).start()
+
 def check(name, ok, detail=""):
     print(("ok   " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""))
     if not ok: fails.append(name)
@@ -82,7 +150,7 @@ def start(data):
     env = dict(os.environ, DATABASE_URL=f"postgres://cloudy:cloudy@127.0.0.1:55433/{DB}", DATA_DIR=data, BIND_ADDR=f"127.0.0.1:{PORT}",
                PUBLIC_ORIGIN=ORIGIN, SETUP_CODE="e2e-code", SECRET_KEY="11" * 32, RUST_LOG="cloudy=warn",
                ONLYOFFICE_URL=DS, ONLYOFFICE_JWT_SECRET=DS_SECRET, SMTP_URL=f"smtp://127.0.0.1:{SMTP}", SMTP_FROM="Cloudy <cloudy@example.test>",
-               WORKER_URL=f"http://127.0.0.1:{WORKER}", WORKER_CLOUDY_URL=f"http://127.0.0.1:{PORT}", INDEX_QUIET="0", INDEX_EVERY="1", VIDEO_CONVERT="true")
+               WORKER_URL=f"http://127.0.0.1:{WORKER}", WORKER_CLOUDY_URL=f"http://127.0.0.1:{PORT}", INDEX_QUIET="0", INDEX_EVERY="1", VIDEO_CONVERT="true", GOOGLE_BASE_URL=GOOGLE)
     p = subprocess.Popen([f"{ROOT}/backend/target/debug/cloudy", "serve"], env=env)
     for _ in range(12000):
         try:
@@ -384,6 +452,322 @@ def find_and_view(alice):
     check("trashed files are not found", names(mine, "ผู้ใหญ่บ้าน") == ["photo.heic"])
     post(mine, "/api/trash", {"path": "find"})
 
+def sign_in_with(provider, claims, cookie=None, invite="", nonce=None, state=None):
+    """Walks the whole redirect dance. Returns (where the browser ends up, the session cookie if one was set)."""
+    if cookie:
+        s, body, h = req("POST", "/api/me/sso", {"provider": provider}, cookie)
+        url = json.loads(body)["url"]
+    else:
+        s, body, h = req("GET", f"/api/auth/sso/start?provider={provider}&invite={invite}")
+        url = h["location"]
+    if not url.startswith(IDP): return url, None
+    flow = h["set-cookie"].split(";")[0]
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    code = base64.urlsafe_b64encode(json.dumps(dict(claims, nonce=nonce or q["nonce"], challenge=q["code_challenge"])).encode()).decode()
+    callback = "/api/auth/sso/callback?" + urllib.parse.urlencode({"code": code, "state": state or q["state"]})
+    s, _, h = req("GET", callback, cookie=flow)
+    # http.client folds repeated headers into the last one
+    got = h.get("set-cookie", "")
+    session = got.split(";")[0] if got.startswith("cloudy_session=") else None
+    check("a sign-in link works once", req("GET", callback, cookie=flow)[2]["location"] == "/#/sso/expired")
+    return h["location"], session
+
+def signing_in(alice):
+    """Single sign-on, and switching ways of signing in on and off."""
+    setup = lambda: json.loads(req("GET", "/api/setup")[1])
+    admin = lambda: get(alice, "/api/admin/signin")[1]
+    check("password only, to begin with", setup()["password"] and setup()["providers"] == [] and admin()["totp"])
+    olga = person(alice, "olga")
+    check("only admins see or change sign-in", get(olga, "/api/admin/signin")[0] == 403 and post(olga, "/api/admin/signin", {"password": False})[0] == 403
+          and post(olga, "/api/admin/sso", {"issuer": IDP, "client_id": "x"})[0] == 403)
+    check("can't switch passwords off with nothing else", post(alice, "/api/admin/signin", {"password": False}) == (400, {"error": "would_lock_out"}) and setup()["password"])
+    provider = {"enabled": True, "issuer": IDP, "client_id": "cloudy", "client_secret": "idp-secret", "label": "Test"}
+    check("plain http only on this machine", post(alice, "/api/admin/sso", dict(provider, issuer="http://idp.lan"))[0] == 400)
+    check("a provider is added", post(alice, "/api/admin/sso", provider)[0] == 200)
+    pid = setup()["providers"][0]["id"]
+    check("its secret never comes back", "idp-secret" not in json.dumps(admin()) and admin()["providers"][0]["has_secret"])
+
+    stranger = {"sub": "s-1", "email": "Olga@example.test", "email_verified": True, "preferred_username": "Olga"}
+    post(olga, "/api/me/email", {"email": "olga@example.test", "notify": False})
+    where, session = sign_in_with(pid, stranger)
+    check("a matching email address is not enough", where == "/#/sso/no_account" and not session, where)
+    where, session = sign_in_with(pid, stranger, nonce="forged")
+    check("a forged nonce is refused", where == "/#/sso/bad_nonce" and not session, where)
+    where, session = sign_in_with(pid, stranger, state="forged")
+    check("a forged state is refused", where == "/#/sso/invalid_state", where)
+    where, _ = sign_in_with(pid, {"sub": "a-1"}, cookie=alice)
+    check("connect from the account page", where == "/#/sso/linked", where)
+    where, session = sign_in_with(pid, {"sub": "a-1"})
+    check("then it signs in", where == "/" and get(session, "/api/me")[1]["username"] == "alice", where)
+    check("one provider account, one user", sign_in_with(pid, {"sub": "a-1"}, cookie=olga)[0] == "/#/sso/linked_elsewhere")
+
+    invite = post(alice, "/api/admin/invites")[1]
+    token = json.loads(req("POST", "/api/admin/invites", {}, alice)[1])["token"]
+    where, session = sign_in_with(pid, stranger, invite=token)
+    me = get(session, "/api/me")[1] if session else {}
+    check("an invite makes an account, under a free name", where == "/" and me.get("username") == "olga2" and not me.get("has_password"), f"{where} {me}")
+    check("...once", sign_in_with(pid, {"sub": "s-2"}, invite=token)[0] == "/#/sso/no_account")
+    check("a new password-less account can set a password", post(session, "/api/me/password", {"new": "password-olga2"})[0] == 200)
+
+    post(alice, "/api/admin/signin", {"open_signup": True})
+    change = lambda **c: req("POST", f"/api/admin/sso/{pid}", dict(provider, client_secret="", **c), alice)[0]
+    change(allowed_domains=["corp.test"])
+    check("domain rule", sign_in_with(pid, {"sub": "d-1", "email": "x@else.test", "email_verified": True})[0] == "/#/sso/domain_not_allowed"
+          and sign_in_with(pid, {"sub": "d-2", "email": "x@corp.test"})[0] == "/#/sso/email_unverified"
+          and sign_in_with(pid, {"sub": "d-3", "email": "Ann.B@corp.test", "email_verified": True})[0] == "/")
+    change()
+    ids = get(alice, "/api/me/sso")[1]["identities"]
+    check("own connections listed", len(ids) == 1 and ids[0]["label"] == "Test")
+    check("others can't remove them", req("DELETE", f"/api/me/sso/{ids[0]['id']}", cookie=olga)[0] == 404)
+
+    check("passwords can be off once an admin has another way", post(alice, "/api/admin/signin", {"password": False})[0] == 200)
+    s, body, _ = req("POST", "/api/login", {"username": "alice", "password": "password-1"})
+    check("then passwords don't sign in", s == 400 and b"password_off" in body)
+    check("...nor make accounts", req("POST", "/api/signup", {"username": "eve", "password": "password-3"})[0] == 403)
+    check("the last way in can't be disconnected", req("DELETE", f"/api/me/sso/{ids[0]['id']}", cookie=alice)[0] == 400)
+    check("the last provider can't be removed", req("DELETE", f"/api/admin/sso/{pid}", cookie=alice)[0] == 400 and change(enabled=False) == 400)
+    subprocess.run([f"{ROOT}/backend/target/debug/cloudy", "reset-signin", "--database-url", f"postgres://cloudy:cloudy@127.0.0.1:55433/{DB}"], check=True, capture_output=True)
+    check("the rescue command brings passwords back", setup()["password"])
+    post(alice, "/api/admin/signin", {"totp": False, "invites": False, "open_signup": False})
+    check("two-factor and invites can be switched off", post(olga, "/api/me/2fa/setup")[0] == 400 and post(alice, "/api/admin/invites")[0] == 400)
+    post(alice, "/api/admin/signin", {"totp": True, "invites": True})
+    check("the provider is removed", req("DELETE", f"/api/admin/sso/{pid}", cookie=alice)[0] == 200 and setup()["providers"] == [])
+
+def custom_roles(alice):
+    owner, guest, mid = person(alice, "rowner"), person(alice, "rguest"), person(alice, "rmid")
+    home = f"{data}/files/rowner"
+    os.mkdir(f"{home}/team"); open(f"{home}/team/a.txt", "w").write("hi")
+    check("role test folder appears", wait(lambda: listing(owner) != [] and listing(owner, "team") != []))
+    folder = node_id(owner, "", "team")
+    role = {"name": "Reviewer", "perms": ["read", "download"]}
+    check("only admins make roles", post(guest, "/api/admin/roles", role)[0] == 403)
+    check("a role is made", post(alice, "/api/admin/roles", role)[0] == 200)
+    check("names are unique", post(alice, "/api/admin/roles", role)[0] == 409)
+    rid = get(guest, "/api/roles")[1][0]["id"]
+    check("shared with a role", post(owner, f"/api/nodes/{folder}/shares", {"user": "rguest", "role": rid})[0] == 200)
+    write = lambda who, name: create(who, name, 0, root=folder)[0]
+    check("...which can't write yet", write(guest, "new.txt") == 403 and get(owner, f"/api/nodes/{folder}/shares")[1]["grants"][0]["role"] == "Reviewer")
+    # someone who may view and share, but not write, passes the role on
+    post(owner, f"/api/nodes/{folder}/shares", {"user": "rmid", "perms": ["read", "download", "share"]})
+    other = person(alice, "rother")
+    post(mid, f"/api/nodes/{folder}/shares", {"user": "rother", "role": rid})
+    check("changing the role changes what holders can do", post(alice, "/api/admin/roles", dict(role, id=rid, perms=["read", "download", "write"]))[0] == 200
+          and write(guest, "new.txt") == 201)
+    check("...but never beyond what the sharer could give", write(other, "other.txt") == 403)
+    req("DELETE", f"/api/admin/roles/{rid}", cookie=alice)
+    check("a deleted role leaves access as it was", write(guest, "kept.txt") == 201 and get(owner, f"/api/nodes/{folder}/shares")[1]["grants"][0]["role"] is None)
+
+def webhooks(alice):
+    got, failing = [], [False]
+    class Hook(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            got.append((dict(self.headers), body))
+            self.send_response(500 if failing[0] else 200); self.send_header("Content-Length", "0"); self.end_headers()
+        def log_message(self, *a): pass
+    server_ = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=server_.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server_.server_port}/hook"
+    hana = person(alice, "hana")
+    check("only admins add webhooks", post(hana, "/api/admin/webhooks", {"url": url})[0] == 403)
+    check("only web addresses", post(alice, "/api/admin/webhooks", {"url": "file:///etc/passwd"})[0] == 400)
+    secret = post(alice, "/api/admin/webhooks", {"url": url})[1]["secret"]
+    hook = get(alice, "/api/admin/webhooks")[1][0]["id"]
+    check("test message", post(alice, f"/api/admin/webhooks/{hook}/test")[1] == {"ok": True, "result": "delivered"})
+    events = lambda: [json.loads(b) for _, b in got]
+    upload(hana, "private-to-hana.txt", b"secret")
+    upload(alice, "hooked.txt", b"x")
+    check("a change is sent", wait(lambda: any(e.get("file", {}).get("name") == "hooked.txt" and e["event"] == "added" for e in events())), str(events()))
+    time.sleep(3)
+    check("other people's files are not mentioned", all("private-to-hana" not in json.dumps(e) for e in events()))
+    h, body = got[-1]
+    h = {k.lower(): v for k, v in h.items()}
+    expected = "sha256=" + hmac.new(secret.encode(), f"{h['x-cloudy-timestamp']}.".encode() + body, "sha256").hexdigest()
+    check("signed with the secret", h["x-cloudy-signature"] == expected)
+    node = node_id(hana, "", "private-to-hana.txt")
+    failing[0] = True
+    post(hana, f"/api/nodes/{node}/shares", {"user": "alice", "perms": ["read"]})
+    upload(alice, "hooked2.txt", b"y")
+    check("a failure is noted and kept for later", wait(lambda: get(alice, "/api/admin/webhooks")[1][0]["last_result"] == "answered 500"))
+    req("DELETE", f"/api/admin/webhooks/{hook}", cookie=alice)
+    check("removed", get(alice, "/api/admin/webhooks")[1] == [])
+    server_.shutdown()
+
+def notes(alice):
+    nina, reader = person(alice, "nina"), person(alice, "nread")
+    home = f"{data}/files/nina"
+    nid = post(nina, "/api/notes", {"name": "Shopping"})[1]["id"]
+    check("a note is an ordinary file", os.path.exists(f"{home}/Notes/Shopping.md"))
+    check("names can't be paths", post(nina, "/api/notes", {"name": "../x"})[0] == 400 and post(nina, "/api/notes", {"name": "Shopping"})[0] == 409)
+    put = lambda who, text, rev: post(who, f"/api/notes/{nid}", {"text": text, "rev": rev}, "PUT")
+    note = lambda who: get(who, f"/api/notes/{nid}")[1]
+    versions = lambda: len(get(nina, f"/api/versions/{nid}")[1])
+    rev = put(nina, "milk ข้าว", note(nina)["rev"])[1]["rev"]
+    check("saved", open(f"{home}/Notes/Shopping.md").read() == "milk ข้าว" and note(nina)["rev"] == rev)
+    for i in range(5): rev = put(nina, f"milk {i}", rev)[1]["rev"]
+    check("typing does not pile up versions", versions() <= 1, str(versions()))
+    old = rev
+    with open(f"{home}/Notes/Shopping.md", "w") as f: f.write("changed in a shell")
+    s, r = put(nina, "typed meanwhile", old)
+    check("a change elsewhere is not overwritten", r.get("conflict") and open(f"{home}/Notes/Shopping.md").read() == "changed in a shell"
+          and open(f"{home}/Notes/{r['name']}").read() == "typed meanwhile", str(r))
+    check("listed", wait(lambda: {n["name"] for n in get(nina, "/api/notes")[1]} >= {"Shopping.md", r["name"]}))
+    check("not for others", get(reader, f"/api/notes/{nid}")[0] == 404 and get(reader, "/api/notes")[1] == [])
+    post(nina, f"/api/nodes/{nid}/shares", {"user": "nread", "perms": ["read", "download"]})
+    check("read-only share reads but can't save", note(reader)["writable"] is False and put(reader, "x", note(reader)["rev"])[0] == 403)
+    # someone who may write this one file but not its folder
+    post(nina, f"/api/nodes/{nid}/shares", {"user": "nread", "perms": ["read", "download", "write"]})
+    stale = note(reader)["rev"]
+    put(nina, "nina again", note(nina)["rev"])
+    s, r = put(reader, "from the guest", stale)
+    check("their conflict copy goes to their own notes", r.get("conflict") and open(f"{data}/files/nread/Notes/{r['name']}").read() == "from the guest", str(r))
+    big = "ก" * 600_000
+    check("a large Thai note saves", put(nina, big, note(nina)["rev"])[0] == 200)
+
+def pdf_saves(alice):
+    pia, guest = person(alice, "pia"), person(alice, "pguest")
+    home = f"{data}/files/pia"
+    upload(pia, "doc.pdf", b"%PDF-1.7 first")
+    node = node_id(pia, "", "doc.pdf")
+    rev = get(pia, f"/api/pdf/{node}")[1]["rev"]
+    put = lambda who, body, rev: req("PUT", f"/api/pdf/{node}?rev={rev}", body, who)
+    check("only a PDF is accepted", put(pia, b"<html>", rev)[0] == 400 and put(pia, b"", rev)[0] == 400)
+    s, body, _ = put(pia, b"%PDF-1.7 second", rev)
+    check("saved, the old one kept as a version", s == 200 and open(f"{home}/doc.pdf", "rb").read() == b"%PDF-1.7 second"
+          and len(get(pia, f"/api/versions/{node}")[1]) == 1)
+    s, body, _ = put(pia, b"%PDF-1.7 stale", rev)
+    r = json.loads(body)
+    check("a stale save goes beside it", r.get("conflict") and open(f"{home}/doc.pdf", "rb").read() == b"%PDF-1.7 second"
+          and open(f"{home}/{r['name']}", "rb").read() == b"%PDF-1.7 stale", str(r))
+    check("not for others", get(guest, f"/api/pdf/{node}")[0] == 404 and put(guest, b"%PDF-1.7", rev)[0] == 404)
+    post(pia, f"/api/nodes/{node}/shares", {"user": "pguest", "perms": ["read", "download"]})
+    check("nor for readers", get(guest, f"/api/pdf/{node}")[1]["writable"] is False and put(guest, b"%PDF-1.7", rev)[0] == 403)
+    check("no leftovers", os.listdir(f"{data}/.cloudy/tmp") == [] or all(not open(f"{data}/.cloudy/tmp/{f}", "rb").read().startswith(b"<html") for f in os.listdir(f"{data}/.cloudy/tmp")))
+
+def google_import(alice):
+    gail = person(alice, "gail")
+    home = f"{data}/files/gail/Google Drive"
+    check("import needs a Google client", post(gail, "/api/import/google")[0] == 400)
+    check("only admins set it", post(gail, "/api/import/google/client", {"client_id": "x"})[0] == 403)
+    post(alice, "/api/import/google/client", {"client_id": "cid", "client_secret": "shh"})
+    st = get(gail, "/api/import/google")[1]
+    check("others see neither id nor secret", st["configured"] and st["client_id"] is None and "shh" not in json.dumps(get(alice, "/api/import/google")[1]))
+    def run():
+        s, body, h = req("POST", "/api/import/google", {}, gail)
+        url = json.loads(body)["url"]; q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        check("asks only to read", q["scope"].endswith("/drive.readonly"))
+        flow = h["set-cookie"].split(";")[0]
+        check("a forged return is ignored", req("GET", "/api/import/google/callback?code=c&state=nope", cookie=flow)[2]["location"] == "/#/sso/cancelled")
+        s, body, h = req("POST", "/api/import/google", {}, gail)
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(json.loads(body)["url"]).query))
+        s, _, h = req("GET", "/api/import/google/callback?code=c&state=" + q["state"], cookie=h["set-cookie"].split(";")[0])
+        assert h["location"] == "/#/sso/import_started", h
+        wait(lambda: get(gail, "/api/import/google")[1]["progress"]["running"] is False, 60)
+        return get(gail, "/api/import/google")[1]["progress"]
+    p = run()
+    text = lambda path: open(f"{home}/{path}", "rb").read()
+    check("folders and files arrive, with names a disk can hold", text("Trips_2025/inner/note.txt") == b"hello from drive"
+          and text("Trips_2025/inner/note (2).txt") == b"a second one", str(p))
+    check("Google documents become Office files", text("Trips_2025/Plan.docx").startswith(b"exported application/vnd.openxml"))
+    said = " ".join(p["problems"])
+    check("what couldn't be copied is listed", "Survey" in said and "Huge: too large" in said and "bad.bin: arrived" in said, said)
+    check("a damaged file is not kept", not os.path.exists(f"{home}/bad.bin"))
+    check("dates are kept", os.path.getmtime(f"{home}/Trips_2025/inner/note.txt") == 1741064767)
+    check("counted", p["found"] == 6 and p["copied"] == 3, str(p))
+    p = run()
+    check("a second run copies nothing again", p["copied"] == 0 and p["already_there"] == 3, str(p))
+    with open(f"{home}/Trips_2025/inner/note.txt", "wb") as f: f.write(b"edited in cloudy")
+    p = run()
+    check("an edit made here survives another import", text("Trips_2025/inner/note.txt") == b"edited in cloudy"
+          and "note.txt: not copied" in " ".join(p["problems"]), str(p))
+
+def private_folder(alice):
+    vera, friend = person(alice, "vera"), person(alice, "vfriend")
+    home, box = f"{data}/files/vera", "Private.encrypted"
+    keys = json.dumps({"v": 1, "pass": {"iv": "a", "ct": "b"}, "recovery": {"iv": "c", "ct": "d"}})
+    check("set up", post(vera, "/api/private", {"keys": keys, "create": True})[0] == 200)
+    check("the keys are on disk too", open(f"{home}/{box}/keys.json").read() == keys and get(vera, "/api/private")[1]["keys"] == keys)
+    other = keys.replace('"a"', '"other"')
+    check("a second set-up does not replace the keys", post(vera, "/api/private", {"keys": other, "create": True})[0] == 409
+          and open(f"{home}/{box}/keys.json").read() == keys)
+    check("changing them needs the password", post(vera, "/api/private", {"keys": keys.replace('"a"', '"z"')})[0] != 200
+          and open(f"{home}/{box}/keys.json").read() == keys)
+    check("with it they change, leaving no older version", post(vera, "/api/private", {"keys": keys.replace('"a"', '"z"'), "password": "password-vera"})[0] == 200
+          and '"z"' in open(f"{home}/{box}/keys.json").read() and not any('"a"' in open(os.path.join(d, f), errors="ignore").read()
+          for d, _, fs in os.walk(f"{data}/.cloudy/versions") for f in fs))
+
+    new = keys.replace('"a"', '"z"')
+    sql = lambda q: subprocess.run(["docker", "compose", "-f", f"{ROOT}/dev/compose.yaml", "exec", "-T", "db", "psql", "-qU", "cloudy", "-d", DB, "-tAc", q], check=True, capture_output=True, text=True).stdout.strip()
+    mine = "user_id = (SELECT id FROM users WHERE username = 'vera')"
+    sql(f"UPDATE private_keys SET keys = '{keys}' WHERE {mine}")
+    check("an older database does not bring the old passphrase back", get(vera, "/api/private")[1]["keys"] == new)
+    sql(f"DELETE FROM private_keys WHERE {mine}")
+    check("without the database row the folder still opens", get(vera, "/api/private")[1]["keys"] == new)
+    check("and it can't be set up again over it", post(vera, "/api/private", {"keys": other, "create": True})[0] == 409
+          and open(f"{home}/{box}/keys.json").read() == new)
+    os.rename(f"{home}/{box}/keys.json", f"{home}/keys.aside")
+    sql(f"INSERT INTO private_keys SELECT id, '{new}' FROM users WHERE username = 'vera'")
+    check("without the file the database copy serves", get(vera, "/api/private")[1]["keys"] == new)
+    os.rename(f"{home}/keys.aside", f"{home}/{box}/keys.json")
+
+    secret = b"CLDYPRV1" + os.urandom(300)
+    upload(vera, f"{box}/aaaa.enc", secret)
+    check("an encrypted file goes in", open(f"{home}/{box}/aaaa.enc", "rb").read() == secret)
+    def upload_status(path, body):
+        s, loc = create(vera, path, len(body))
+        return s if s != 201 else send(vera, loc, 0, body)[0]
+    check("plain files do not", upload_status(f"{box}/plain.enc", b"my secrets") >= 400 and upload_status(f"{box}/notes.txt", secret) >= 400
+          and upload_status(f"{box}/sub/x.enc", secret) >= 400 and sorted(os.listdir(f"{home}/{box}")) == ["aaaa.enc", "keys.json"], str(os.listdir(f"{home}/{box}")))
+    upload(vera, "outside.txt", b"ordinary words")
+    upload(vera, "cipher.enc", secret)
+    rename = lambda a, b: post(vera, "/api/rename", {"from": {"path": a}, "to": {"path": b}})[0]
+    said = [rename("cipher.enc", f"{box}/b.enc"), rename(f"{box}/aaaa.enc", "out.enc"), rename(box, "Other"),
+            post(vera, "/api/trash", {"path": box})[0], post(vera, "/api/folders", {"path": f"{box}/sub"})[0]]
+    check("nothing moves in or out, and the folder stays put", all(c >= 400 for c in said) and os.path.exists(f"{home}/{box}/aaaa.enc")
+          and os.path.exists(f"{home}/cipher.enc"), str(said))
+
+    s, made = post(vera, "/api/me/app-passwords", {"name": "dav"})
+    assert s == 200, made
+    auth = "Basic " + base64.b64encode(f"vera:{made['password']}".encode()).decode()
+    dav = lambda method, path, body=None, **h: req(method, f"/dav/{path}", body, None, {"Authorization": auth, **h})[0]
+    to = lambda path: {"Destination": f"{ORIGIN}/dav/{path}"}
+    check("WebDAV reads the ciphertext and writes elsewhere", dav("GET", f"{box}/aaaa.enc") == 200 and dav("PUT", "davok.txt", b"x") == 201)
+    check("WebDAV writes no plain files there", dav("PUT", f"{box}/n.enc", b"plain") >= 400 and dav("PUT", f"{box}/aaaa.enc", b"plain") >= 400
+          and open(f"{home}/{box}/aaaa.enc", "rb").read() == secret)
+    check("nor moves or copies across, either way", all(dav(m, a, **to(b)) >= 400 for m in ("MOVE", "COPY")
+          for a, b in (("cipher.enc", f"{box}/c.enc"), (f"{box}/aaaa.enc", "leak.enc"), (box, "leakdir"))),
+          str(os.listdir(home)))
+    upload(vera, "stuff/x.txt", b"x") if post(vera, "/api/folders", {"path": "stuff"})[0] == 200 else None
+    said = [dav("DELETE", f"{box}/keys.json"), post(vera, "/api/trash", {"path": f"{box}/keys.json"})[0]]
+    check("the keys file can't be deleted", all(c >= 400 for c in said) and os.path.exists(f"{home}/{box}/keys.json"), str(said))
+    said = [dav(m, src, Overwrite="T", **to(f"{box}/aaaa.enc")) for m in ("MOVE", "COPY") for src in ("cipher.enc", "stuff")]
+    check("nothing overwrites a file there, or moves it aside", all(c >= 400 for c in said) and open(f"{home}/{box}/aaaa.enc", "rb").read() == secret
+          and os.path.exists(f"{home}/stuff/x.txt") and os.path.exists(f"{home}/cipher.enc"), str(said))
+    check("nothing leaked", not os.path.exists(f"{home}/leak.enc") and not os.path.exists(f"{home}/leakdir/aaaa.enc"))
+
+    node = lambda: next(f["id"] for f in get(vera, "/api/private")[1]["files"] if f["name"] == "aaaa.enc")
+    nid = node()
+    folder = node_id(vera, "", box)
+    check("not shared, inside or whole", all(post(vera, f"/api/nodes/{n}/shares", {"user": "vfriend", "perms": ["read"]})[0] == 400
+          and post(vera, f"/api/nodes/{n}/links", {})[0] == 400 for n in (nid, folder)))
+    check("others can't reach it", get(friend, f"/api/versions/{nid}")[0] == 404 and req("PUT", f"/api/private/{nid}", {"sealed": "x"}, friend)[0] == 404
+          and get(friend, "/api/private")[1]["files"] == [])
+    check("renaming stores only the sealed name", req("PUT", f"/api/private/{nid}", {"sealed": "SEALED"}, vera)[0] == 200
+          and get(vera, "/api/private")[1]["files"][0]["sealed"] == "SEALED")
+    time.sleep(3)
+    check("not searched or indexed", get(vera, "/api/search?q=enc")[1] != [] and all(box not in f["path"] for f in get(vera, "/api/search?q=aaaa")[1]))
+    post(vera, "/api/trash", {"path": f"{box}/aaaa.enc"})
+    item = next(t for t in get(vera, "/api/trash")[1] if t["name"] == "aaaa.enc")
+    check("a file is trashed and comes back with its name", post(vera, f"/api/trash/{item['id']}/restore")[0] == 200 and node() == nid
+          and get(vera, "/api/private")[1]["files"][0]["sealed"] == "SEALED", str(get(vera, "/api/private")[1]["files"]))
+    with open(f"{home}/{box}/dropped.txt", "w") as f: f.write("put here with a shell")
+    check("a file put there by hand is listed", wait(lambda: any(f["name"] == "dropped.txt" for f in get(vera, "/api/private")[1]["files"])))
+    nopw = person(alice, "vsso")
+    sql("UPDATE users SET password_hash = NULL WHERE username = 'vsso'")
+    check("nor for an account without a password", post(nopw, "/api/private", {"keys": keys, "create": True})[0] == 200
+          and post(nopw, "/api/private", {"keys": other, "create": True})[0] == 409
+          and open(f"{data}/files/vsso/{box}/keys.json").read() == keys)
+
 ROLES = {"viewonly": ["read"], "viewer": ["read", "download"], "editor": ["read", "download", "write"],
          "manager": ["read", "download", "write", "share"]}
 
@@ -673,6 +1057,13 @@ try:
         server.kill(); server.wait(); server = start(data)
     recovery(alice, restart)
     find_and_view(alice)
+    signing_in(alice)
+    custom_roles(alice)
+    webhooks(alice)
+    notes(alice)
+    pdf_saves(alice)
+    google_import(alice)
+    private_folder(alice)
 
     os.makedirs(f"{data}/files/alice/many")
     for i in range(5000): open(f"{data}/files/alice/many/file-{i:04}.txt", "w").write(str(i))

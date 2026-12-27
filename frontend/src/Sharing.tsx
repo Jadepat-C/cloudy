@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, errorText, when, type Node, type Perm } from './api'
 import { Dialog } from './ui'
 
-type Grant = { id: string; user: string | null; group: string | null; perms: Perm[] }
+type Grant = { id: string; user: string | null; group: string | null; perms: Perm[]; role: string | null }
+export type Role = { id: string; name: string; perms: Perm[] }
 type Link = { id: string; upload_only: boolean; password: boolean; expires: number | null }
 
 export const ROLES: { name: string; perms: Perm[] }[] = [
@@ -22,7 +23,8 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
   const [people, setPeople] = useState<string[]>([])
   const [groups, setGroups] = useState<string[]>([])
   const [who, setWho] = useState('')
-  const [role, setRole] = useState(1)
+  const [role, setRole] = useState('1')
+  const [custom, setCustom] = useState<Role[]>([])
   const [password, setPassword] = useState('')
   const [days, setDays] = useState('')
   const [uploadOnly, setUploadOnly] = useState(false)
@@ -33,6 +35,7 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
     load()
     api<{ username: string }[]>('/users').then((u) => setPeople(u.map((x) => x.username)), () => {})
     api<{ name: string }[]>('/groups').then((g) => setGroups(g.map((x) => x.name)), () => {})
+    api<Role[]>('/roles').then(setCustom, () => {})
   }, [load])
   const run = (p: Promise<unknown>) =>
     p.then(
@@ -46,7 +49,8 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
   function add(e: FormEvent) {
     e.preventDefault()
     const [kind, name] = who.split(':')
-    run(api(`/nodes/${node.id}/shares`, { [kind]: name, perms: ROLES[role].perms }))
+    // a number is a built-in role, anything else a custom one
+    run(api(`/nodes/${node.id}/shares`, { [kind]: name, ...(ROLES[Number(role)] ? { perms: ROLES[Number(role)].perms } : { role }) }))
     setWho('')
   }
   function link(e: FormEvent) {
@@ -75,9 +79,14 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
             </option>
           ))}
         </select>
-        <select className="field !w-auto" aria-label="Role" value={role} onChange={(e) => setRole(Number(e.target.value))}>
+        <select className="field !w-auto" aria-label="Role" value={role} onChange={(e) => setRole(e.target.value)}>
           {ROLES.map((r, i) => (
             <option key={r.name} value={i}>
+              {r.name}
+            </option>
+          ))}
+          {custom.map((r) => (
+            <option key={r.id} value={r.id}>
               {r.name}
             </option>
           ))}
@@ -88,7 +97,7 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
         {data.grants.map((g) => (
           <li key={g.id} className="flex items-center gap-2 border-b border-line py-1.5">
             <span className="min-w-0 flex-1 truncate">{g.user ?? `Group: ${g.group}`}</span>
-            <span className="text-muted">{roleName(g.perms)}</span>
+            <span className="text-muted">{g.role ?? roleName(g.perms)}</span>
             <button className="btn" onClick={() => run(api(`/grants/${g.id}`, undefined, 'DELETE'))}>
               Remove
             </button>

@@ -6,16 +6,21 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 
 ## Works now
 - Accounts (by the admin, by invite or open sign-up), two-factor sign-in with recovery codes
+- [Passkeys and single sign-on](docs/SIGN-IN.md), each way of signing in switchable
 - Upload of files and folders (resumable), download (folders as zip), rename, move, versions, trash
 - Files added or edited directly on the server are picked up
-- Sharing with people and groups, team folders, public links (password, expiry, upload-only), size limits
+- Sharing with people and groups, your own sharing roles, team folders, public links (password, expiry, upload-only), size limits
 - Favourites and tags
 - WebDAV, installable web app
 - Thumbnails and previews, a viewer for pictures, video, audio, PDF and text, and a Photos page
 - [Search by name and by content](docs/SEARCH.md), including text in scans and photos (OCR), Thai included
 - [Editing documents, spreadsheets and presentations together](docs/OFFICE.md) with OnlyOffice (optional)
 - Activity history per file, notifications in the app and by email
-- [Import from Nextcloud](docs/IMPORT.md)
+- Notes (Markdown files)
+- PDF tools: fill forms, add text, highlight, draw a signature, join and extract pages
+- An optional [private folder](docs/PRIVATE-FOLDER.md), encrypted in the browser
+- [Webhooks](docs/WEBHOOKS.md)
+- [Import from Nextcloud and Google Drive](docs/IMPORT.md)
 
 ## Install
 Needs Docker, and a reverse proxy with HTTPS in front.
@@ -30,7 +35,7 @@ The app listens on `127.0.0.1:8090`. Open your address and enter the setup code 
   `proxy_request_buffering off;`), and pass `X-Forwarded-For`.
 - **SELinux:** label the data folder once: `chcon -Rt container_file_t <folder>`.
 - **Very many folders:** each one is watched. If the log complains, raise `fs.inotify.max_user_watches` on the host.
-- **Back up** the data folder, the database and `deploy/.env` (without `SECRET_KEY`, two-factor sign-in is lost).
+- **Back up** the data folder, the database and `deploy/.env` (without `SECRET_KEY`, two-factor sign-in, single sign-on secrets and the Google client are lost).
 - Lost two-factor device and codes: `docker compose run --rm app reset2fa --username <name>`.
 
 ## Connect as a drive (WebDAV)

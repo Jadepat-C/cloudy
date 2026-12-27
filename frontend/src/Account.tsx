@@ -1,40 +1,31 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorText, fail, size, when, type Me } from './api'
+import { GoogleImport } from './GoogleImport'
+import { Roles } from './Roles'
+import { Webhooks } from './Webhooks'
 import { Sharing } from './Sharing'
+import { Connections, Passkeys, SignInSettings } from './SignInSettings'
+import { Card, useAction } from './ui'
 
-/** Runs a form action and shows what happened. */
-function useAction() {
-  const [message, setMessage] = useState('')
-  const run = async (work: () => Promise<string>) => {
-    try {
-      setMessage(await work())
-    } catch (e) {
-      setMessage(errorText(e))
-    }
-  }
-  return { message, run }
-}
-
-function Card({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="space-y-3 rounded-xl border border-line bg-paper p-4 shadow">
-      <h2 className="font-semibold">{title}</h2>
-      {children}
-    </section>
-  )
-}
-
-export function Account({ me, refresh }: { me: Me; refresh: () => void }) {
+export function Account({ me, refresh, notice }: { me: Me; refresh: () => void; notice: string }) {
+  const [providersChanged, setProvidersChanged] = useState(0)
   return (
     <div className="min-h-0 flex-1 space-y-3 overflow-auto">
-      <Password />
-      <TwoFactor me={me} refresh={refresh} />
+      {notice && <p className="rounded-xl border border-line bg-paper p-4 text-sm shadow">{notice}</p>}
+      {me.password_login && <Password me={me} refresh={refresh} />}
+      {(me.totp || me.totp_allowed) && me.password_login && <TwoFactor me={me} refresh={refresh} />}
+      {me.passkey_login && <Passkeys hasPassword={me.has_password} />}
+      <Connections key={providersChanged} />
       <Devices me={me} />
       <Email me={me} refresh={refresh} />
+      <GoogleImport admin={me.is_admin} />
       {me.is_admin && (
         <>
+          <SignInSettings onProviders={() => setProvidersChanged((n) => n + 1)} />
           <Users me={me} />
           <Groups />
+          <Roles />
+          <Webhooks />
           <Spaces />
         </>
       )}
@@ -42,7 +33,7 @@ export function Account({ me, refresh }: { me: Me; refresh: () => void }) {
   )
 }
 
-function Password() {
+function Password({ me, refresh }: { me: Me; refresh: () => void }) {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const { message, run } = useAction()
@@ -52,15 +43,16 @@ function Password() {
       await api('/me/password', { current, new: next })
       setCurrent('')
       setNext('')
+      refresh()
       return 'Password changed. Other devices were signed out.'
     })
   }
   return (
     <Card title="Password">
       <form className="space-y-3" onSubmit={submit}>
-        <input className="field" type="password" placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+        {me.has_password && <input className="field" type="password" placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />}
         <input className="field" type="password" placeholder="New password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />
-        <button className="btn">Change password</button>
+        <button className="btn">{me.has_password ? 'Change password' : 'Set a password'}</button>
       </form>
       {message && <p className="text-sm">{message}</p>}
     </Card>
@@ -107,7 +99,7 @@ function TwoFactor({ me, refresh }: { me: Me; refresh: () => void }) {
       )}
       {(me.totp || setup) && (
         <form className="space-y-3" onSubmit={submit}>
-          <input className="field" type={me.totp ? 'password' : 'text'} placeholder={me.totp ? 'Your password' : '6-digit code'} value={value} onChange={(e) => setValue(e.target.value)} required />
+          {(!me.totp || me.has_password) && <input className="field" type={me.totp ? 'password' : 'text'} placeholder={me.totp ? 'Your password' : '6-digit code'} value={value} onChange={(e) => setValue(e.target.value)} required />}
           <button className="btn">{me.totp ? 'Turn off' : 'Turn on'}</button>
         </form>
       )}
@@ -198,14 +190,10 @@ function Users({ me }: { me: Me }) {
   const [users, setUsers] = useState<User[]>([])
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
-  const [open, setOpen] = useState(false)
   const [invite, setInvite] = useState('')
   const { message, run } = useAction()
   const load = useCallback(() => void api<User[]>('/users').then(setUsers, fail), [])
-  useEffect(() => {
-    load()
-    api<{ open_signup: boolean }>('/admin/settings').then((s) => setOpen(s.open_signup), fail)
-  }, [load])
+  useEffect(load, [load])
   const submit = (e: FormEvent) => {
     e.preventDefault()
     run(async () => {
@@ -263,21 +251,6 @@ function Users({ me }: { me: Me }) {
         Make an invite link
       </button>
       {invite && <p className="text-sm break-all">Works once, for 7 days: {invite}</p>}
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={open}
-          onChange={(e) => {
-            const value = e.target.checked
-            run(async () => {
-              await api('/admin/settings', { open_signup: value })
-              setOpen(value)
-              return ''
-            })
-          }}
-        />
-        Anyone who can reach the site may create an account
-      </label>
       {message && <p className="text-sm">{message}</p>}
     </Card>
   )

@@ -25,6 +25,11 @@ enum Command {
     ImportNextcloud(cloudy::import::Args),
     /// Print a new SECRET_KEY
     GenKey,
+    /// Switch password sign-in back on, if the other ways in stopped working
+    ResetSignin {
+        #[arg(long, env = "DATABASE_URL")]
+        database_url: String,
+    },
     /// Turn off two-factor sign-in for someone who lost their device and recovery codes
     Reset2fa {
         #[arg(long)]
@@ -64,6 +69,12 @@ async fn main() -> anyhow::Result<()> {
             let db = sqlx::PgPool::connect(&database_url).await?;
             anyhow::ensure!(cloudy::auth::reset_2fa(&db, &username).await?, "no such account: {username}");
             println!("two-factor sign-in is off for {username}");
+            Ok(())
+        }
+        Command::ResetSignin { database_url } => {
+            let db = sqlx::PgPool::connect(&database_url).await?;
+            cloudy::signin::rescue(&db).await?;
+            println!("password sign-in is on");
             Ok(())
         }
         Command::GenKey => {

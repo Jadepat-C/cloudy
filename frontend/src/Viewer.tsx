@@ -40,6 +40,11 @@ export function Viewer({ file, around = [], onClose }: { file: Seen; around?: Se
             </button>
           </>
         )}
+        {current.download && fileKind(current.name) === 'pdf' && (
+          <a className="btn" href={`#/pdf/${current.id}`}>
+            Sign or change
+          </a>
+        )}
         {features.office && isDocument(current.name) && (
           <a className="btn" href={`#/edit/${current.id}`}>
             Open in editor
