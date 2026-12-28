@@ -24,5 +24,6 @@ mod webhook;
 mod notes;
 mod gdrive;
 mod private;
+mod tags;
 mod throttle;
 pub mod storage;

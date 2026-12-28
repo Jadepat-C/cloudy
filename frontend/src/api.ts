@@ -74,6 +74,9 @@ const messages: Record<string, string> = {
   linked: 'Connected.',
   expired: 'That took too long. Try again.',
   cancelled: 'Signing in was cancelled.',
+  bad_tag: 'A tag needs a name of up to 50 characters.',
+  tag_exists: 'There is already a tag with that name.',
+  too_many_tags: 'A file can have 20 tags at most.',
 }
 export const codeText = (code: string) => messages[code] ?? `Something went wrong (${code}).`
 export const errorText = (e: unknown) => (e instanceof ApiError ? codeText(e.code) : 'Something went wrong.')
@@ -83,7 +86,7 @@ export type Node = { id: string; path: string; name: string; is_dir: boolean; si
 export type Found = Node & { root: string | null; download: boolean; snippet?: string | null }
 export type Listing = { id: string; perms: Perm[]; entries: Node[] }
 export type Perm = 'read' | 'download' | 'comment' | 'write' | 'share'
-export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null }
+export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null; changed?: number }
 export type Trashed = { id: string; path: string; name: string; is_dir: boolean; size: number; deleted: number; purge: boolean }
 export type Version = { id: string; size: number; created: number }
 export type Me = { username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean; has_password: boolean; password_login: boolean; passkey_login: boolean; totp_allowed: boolean }

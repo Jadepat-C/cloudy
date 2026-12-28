@@ -156,17 +156,29 @@ export function Messages() {
 
 export type MenuItem = { label: string; icon?: LucideIcon; danger?: boolean; onSelect?: () => void; href?: string; download?: boolean } | false | null | undefined
 
-/** A button and the short list it opens. Escape or a click elsewhere closes it; arrow keys move through it. */
-export function Menu({ label, items, className = 'btn-icon', children }: { label: string; items: MenuItem[]; className?: string; children?: ReactNode }) {
+/**
+ * A button and the short list it opens. Escape or a click elsewhere closes it; arrow keys move through it.
+ * Inside an element marked `data-context`, a right-click on that element opens it too, at the pointer, with `context`
+ * instead of `items` if given. Shift and right-click leaves the browser its own menu.
+ */
+export function Menu({ label, items, context, className = 'btn-icon', children }: { label: string; items: MenuItem[]; context?: MenuItem[]; className?: string; children?: ReactNode }) {
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
+  // where the right-click was; null when the button opened it
+  const point = useRef<{ x: number; y: number } | null>(null)
 
   const place = () => {
     const at = button.current!.getBoundingClientRect()
     const menu = list.current!
     const { offsetWidth: w, offsetHeight: h } = menu
+    if (point.current) {
+      const { x, y } = point.current
+      menu.style.left = `${Math.max(8, Math.min(x, innerWidth - w - 8))}px`
+      menu.style.top = `${Math.max(8, y + h + 8 > innerHeight ? y - h : y)}px`
+      return
+    }
     menu.style.left = `${Math.max(8, Math.min(at.right - w, innerWidth - w - 8))}px`
     menu.style.top = `${at.bottom + h + 8 > innerHeight ? Math.max(8, at.top - h - 4) : at.bottom + 4}px`
   }
@@ -181,10 +193,31 @@ export function Menu({ label, items, className = 'btn-icon', children }: { label
     place()
     list.current!.querySelector<HTMLElement>('[role=menuitem]')?.focus()
   }, [open])
+  useEffect(() => {
+    const host = button.current!.closest<HTMLElement>('[data-context]')
+    if (!host) return
+    const show = () => {
+      list.current?.showPopover()
+      setOpen(true)
+      requestAnimationFrame(() => list.current && place())
+    }
+    const on = (e: MouseEvent) => {
+      // something inside has its own, or this is a field where one wants to paste
+      if (e.defaultPrevented || e.shiftKey || (e.target as Element).closest('textarea, input:not([type=checkbox])')) return
+      e.preventDefault()
+      if (list.current?.contains(e.target as Node)) return
+      point.current = { x: e.clientX, y: e.clientY }
+      // where the menu comes on pressing, letting go would count as a click elsewhere and close it again
+      if (e.buttons) addEventListener('pointerup', () => setTimeout(show), { once: true })
+      else show()
+    }
+    host.addEventListener('contextmenu', on)
+    return () => host.removeEventListener('contextmenu', on)
+  }, [])
 
   return (
     <>
-      <button ref={button} type="button" className={className} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} popoverTarget={id}>
+      <button ref={button} onClick={() => (point.current = null)} type="button" className={className} aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} popoverTarget={id}>
         {children ?? <EllipsisVertical size={18} />}
       </button>
       <div
@@ -201,7 +234,7 @@ export function Menu({ label, items, className = 'btn-icon', children }: { label
         }}
       >
         {open &&
-          items.map((item) => {
+          ((point.current && context) || items).map((item) => {
             if (!item) return null
             const Icon = item.icon
             const inner = (

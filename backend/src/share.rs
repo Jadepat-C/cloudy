@@ -38,6 +38,50 @@ fn item(n: &Node, root: Option<Uuid>, path: String, perms: u8) -> Value {
             "modified": n.mtime_ns / 1_000_000, "perms": to_names(perms) })
 }
 
+/// The files this person can see that arrived or changed here last, newest first.
+pub async fn recent(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
+    // one's own folder and what has been shared
+    let mut reach: Vec<(String,)> = sqlx::query_as(
+        "SELECT s.path FROM grants g JOIN nodes s ON s.id = g.node_id
+         WHERE s.trash_id IS NULL AND (g.user_id = $1 OR g.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))",
+    )
+    .bind(u.id)
+    .fetch_all(&app.db)
+    .await?;
+    reach.push((u.username.clone(),));
+    let reach: Vec<String> = reach.into_iter().map(|r| r.0).collect();
+    // ~>=~ and ~<~ compare bytes, which the index is kept in: everything from "p/" up to "p0" is inside p
+    let rows: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "WITH found AS MATERIALIZED (
+             SELECT n.id, n.changed_at FROM unnest($1::text[]) AS r(p)
+             JOIN nodes n ON n.trash_id IS NULL AND (n.path = r.p OR (n.path ~>=~ (r.p || '/') AND n.path ~<~ (r.p || '0')))
+             WHERE NOT n.is_dir AND NOT starts_with(n.path, $2 || '/Private.encrypted/'))
+         SELECT DISTINCT id, changed_at FROM found ORDER BY changed_at DESC, id DESC LIMIT 100",
+    )
+    .bind(&reach)
+    .bind(&u.username)
+    .fetch_all(&app.db)
+    .await?;
+    let mut out = Vec::new();
+    for (id, changed) in rows {
+        let Ok(n) = app.lib.by_id(id).await else { continue };
+        let perms = access::access(&app, &u, &n.path).await?;
+        if perms & READ == 0 {
+            continue;
+        }
+        if let Some((root, path)) = access::locate(&app, &u, &n).await? {
+            let mut v = item(&n, root, path, perms);
+            v["changed"] = changed.timestamp_millis().into();
+            let owner = top_of(&n.path);
+            if owner != u.username {
+                v["owner"] = if owner.starts_with(TEAM) { Value::Null } else { owner.into() };
+            }
+            out.push(v);
+        }
+    }
+    Ok(Json(Value::Array(out)))
+}
+
 /// Everything others (or a team folder) have given this person.
 pub async fn shared_with_me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     let rows: Vec<(Uuid,)> = sqlx::query_as(
@@ -364,16 +408,17 @@ pub async fn mark(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>,
         sqlx::query(sql).bind(u.id).bind(node).execute(&app.db).await?;
     }
     if let Some(tags) = r.tags {
-        if tags.len() > 20 || tags.iter().any(|t| t.trim().is_empty() || t.len() > 100) {
-            return Err(bad("bad_request"));
+        if tags.len() > crate::tags::PER_FILE as usize {
+            return Err(bad("too_many_tags"));
         }
         let mut tx = app.db.begin().await?;
         sqlx::query("DELETE FROM tags WHERE user_id = $1 AND node_id = $2").bind(u.id).bind(node).execute(&mut *tx).await?;
         for t in tags {
+            let name = crate::tags::ensure(&mut tx, u.id, crate::tags::clean(&t)?).await?;
             sqlx::query("INSERT INTO tags (user_id, node_id, tag) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
                 .bind(u.id)
                 .bind(node)
-                .bind(t.trim())
+                .bind(name)
                 .execute(&mut *tx)
                 .await?;
         }

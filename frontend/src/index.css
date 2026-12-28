@@ -120,3 +120,15 @@ dialog.drawer { margin: 0 0 0 auto; width: min(26rem, 100vw); height: 100dvh; ma
 .note blockquote { border-left: 3px solid var(--color-line); padding-left: 0.8em; }
 .note :where(td, th) { border: 1px solid var(--color-line); padding: 0.2em 0.6em; }
 .note img { max-width: 100%; }
+
+/* a tag's colour: a dot, or a light tint behind ordinary text so that it reads in both themes */
+[data-tag='grey'] { --tag: #8792a2; }
+[data-tag='red'] { --tag: #d64545; }
+[data-tag='orange'] { --tag: #e07b24; }
+[data-tag='yellow'] { --tag: #c9a20c; }
+[data-tag='green'] { --tag: #2e9e5b; }
+[data-tag='blue'] { --tag: #3b76e0; }
+[data-tag='purple'] { --tag: #8a5cd0; }
+.tag-dot { width: 0.625rem; height: 0.625rem; flex-shrink: 0; border-radius: 9999px; background: var(--tag); }
+.tag-chip { border-radius: 9999px; padding: 0 0.5rem; font-size: 0.75rem; line-height: 1.25rem; background: color-mix(in srgb, var(--tag) 22%, transparent); }
+.swatch { display: flex; width: 1.25rem; height: 1.25rem; cursor: pointer; align-items: center; justify-content: center; border-radius: 9999px; background: var(--tag); color: #fff; }

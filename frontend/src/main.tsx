@@ -1,20 +1,24 @@
-import { Bell, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, Star, Trash2, UserCog, Users, type LucideIcon } from 'lucide-react'
-import { lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react'
+import { Bell, ChevronDown, Clock, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, Star, Tag, Trash2, UserCog, Users, type LucideIcon } from 'lucide-react'
+import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Account } from './Account'
-import { api, codeText, features, type Me, type Shared, type SignInOptions } from './api'
+import { api, codeText, fail, features, hashFor, type Me, type Shared, type SignInOptions } from './api'
+import { ignoreStrayFiles, MOVED, useDrop, useDropItems } from './dnd'
 import { Editor } from './Editor'
 import { Inbox, type Notifications } from './Inbox'
 import { SignIn } from './Auth'
-import { Files } from './Files'
+import { Files, remove } from './Files'
+import { FolderTree } from './FolderTree'
+import { MenuEntry, useMenuOrder } from './menu'
 import { Notes } from './Notes'
 import { lockPrivate, Private } from './Private'
 import { Photos, Search } from './Find'
 import './index.css'
 import { stopUploads, UploadTray } from './uploads'
-import { Menu, Messages } from './ui'
+import { Menu, Messages, tell } from './ui'
 import { Items } from './Lists'
 import { Public } from './Public'
+import { SidebarTags, TagsPage } from './tags'
 import { Trash } from './Trash'
 
 // loaded only when a PDF is being changed
@@ -38,6 +42,18 @@ function SharedFiles({ root, dir }: { root: string; dir: string }) {
   useEffect(() => void api<Shared[]>('/shared').then((l) => setName(l.find((s) => s.id === root)?.name ?? 'Shared'), () => {}), [root])
   return <Files root={root} dir={dir} title={name} />
 }
+
+const PLACES: Place[] = [
+  { name: 'files', label: 'Files', icon: FilesIcon, also: [''] },
+  { name: 'recent', label: 'Recent', icon: Clock },
+  { name: 'shared', label: 'Shared', icon: Users, also: ['s'] },
+  { name: 'photos', label: 'Photos', icon: Image },
+  { name: 'notes', label: 'Notes', icon: NotebookPen },
+  { name: 'favourites', label: 'Favourites', icon: Star },
+  { name: 'tags', label: 'Tags', icon: Tag, also: ['tag'] },
+  { name: 'private', label: 'Private', icon: Lock },
+  { name: 'trash', label: 'Trash', icon: Trash2 },
+]
 
 function App() {
   const [me, setMe] = useState<Me | null>(null)
@@ -75,6 +91,27 @@ function App() {
     return () => clearInterval(timer)
   }, [state, count, page])
   const read = useCallback(() => setUnread(0), [])
+  const top = useDrop(null, '', 'My files')
+  const bin = useDropItems((root, nodes) => {
+    // the folder being looked at may be the one that goes
+    for (const n of nodes) {
+      const was = hashFor(root, n.path)
+      if (location.hash === was || location.hash.startsWith(`${was}/`)) location.hash = hashFor(root, n.path.split('/').slice(0, -1).join('/'))
+    }
+    void remove(root, nodes, () => dispatchEvent(new Event(MOVED)))
+  })
+  const star = useDropItems((_, nodes) => {
+    void Promise.all(nodes.map((n) => api(`/nodes/${n.id}/mark`, { favourite: true }))).then(() => {
+      dispatchEvent(new Event(MOVED))
+      tell(`Added ${nodes.length === 1 ? `“${nodes[0]!.name}”` : `${nodes.length} items`} to favourites.`)
+    }, fail)
+  })
+  const { shown: places, place } = useMenuOrder(PLACES)
+  const [tree, setTree] = useState(() => localStorage.getItem('folder-tree') !== 'hidden')
+  const toggleTree = () => {
+    localStorage.setItem('folder-tree', tree ? 'hidden' : 'shown')
+    setTree(!tree)
+  }
 
   if (page === 'link') return <Public token={rest[0] ?? ''} />
   if (state === 'loading') return null
@@ -89,15 +126,6 @@ function App() {
       </Suspense>
     )
 
-  const places: Place[] = [
-    { name: 'files', label: 'Files', icon: FilesIcon, also: [''] },
-    { name: 'shared', label: 'Shared', icon: Users, also: ['s'] },
-    { name: 'photos', label: 'Photos', icon: Image },
-    { name: 'notes', label: 'Notes', icon: NotebookPen },
-    { name: 'favourites', label: 'Favourites', icon: Star, also: ['tag'] },
-    { name: 'private', label: 'Private', icon: Lock },
-    { name: 'trash', label: 'Trash', icon: Trash2 },
-  ]
   const here = (p: Place) => p.name === page || !!p.also?.includes(page)
   const signOut = () => {
     lockPrivate()
@@ -141,10 +169,29 @@ function App() {
         </div>
       </header>
       <div className="flex min-h-0 flex-1">
-        <nav className="hidden w-48 shrink-0 flex-col gap-0.5 p-3 md:flex" aria-label="Places">
-          {places.map((p) => (
-            <PlaceLink key={p.name} place={p} on={here(p)} className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${here(p) ? 'bg-paper font-semibold text-accent shadow' : 'hover:bg-paper/60'} ${p.name === 'private' ? 'mt-3' : ''}`} />
-          ))}
+        <nav className="hidden w-56 shrink-0 flex-col gap-0.5 overflow-y-auto p-3 md:flex" aria-label="Places">
+          {places.map((p) => {
+            const link = <PlaceLink place={p} on={here(p)} className={`flex shrink-0 items-center gap-3 rounded-md px-3 py-2 text-sm ${here(p) ? 'bg-paper font-semibold text-accent shadow' : 'hover:bg-paper/60'}`} />
+            const drop = p.name === 'files' ? top : p.name === 'trash' ? bin : p.name === 'favourites' ? star : null
+            return (
+              <Fragment key={p.name}>
+                <MenuEntry name={p.name} names={places.map((x) => x.name)} place={place} drop={drop}>
+                  {link}
+                  {p.name === 'files' && (
+                    <button className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted hover:text-ink" aria-expanded={tree} aria-label="Folder tree" title={tree ? 'Hide folders' : 'Show folders'} onClick={toggleTree}>
+                      <ChevronDown size={16} className={tree ? '' : '-rotate-90'} />
+                    </button>
+                  )}
+                </MenuEntry>
+                {p.name === 'tags' && <SidebarTags current={page === 'tag' ? (rest[0] ?? '') : null} />}
+                {p.name === 'files' && tree && (
+                  <div className="max-h-[45vh] shrink-0 overflow-y-auto pl-2">
+                    <FolderTree current={page === 'files' ? rest.filter(Boolean).join('/') : null} />
+                  </div>
+                )}
+              </Fragment>
+            )
+          })}
         </nav>
         <main className="mx-auto flex min-h-0 w-full max-w-6xl min-w-0 flex-1 flex-col gap-3 p-2 md:py-3 md:pr-4 md:pl-0">
       {page === 'private' ? (
@@ -165,8 +212,12 @@ function App() {
         <Items title="Shared with me" url="/shared" empty="Nothing has been shared with you." />
       ) : page === 'favourites' ? (
         <Items title="Favourites" url="/marked" empty="No favourites yet." />
+      ) : page === 'recent' ? (
+        <Items title="Recent" url="/recent" empty="Nothing yet." />
+      ) : page === 'tags' ? (
+        <TagsPage />
       ) : page === 'tag' ? (
-        <Items title={`Tagged “${rest[0]}”`} url={`/marked?tag=${encodeURIComponent(rest[0] ?? '')}`} empty="Nothing has this tag." />
+        <Items title={`Tagged “${rest[0]}”`} url={`/marked?tag=${encodeURIComponent(rest[0] ?? '')}`} empty="Nothing has this tag." tag={rest[0] ?? ''} />
       ) : page === 's' ? (
         <SharedFiles root={rest[0]} dir={rest.slice(1).filter(Boolean).join('/')} />
       ) : (
@@ -200,6 +251,7 @@ function PlaceLink({ place, on, className }: { place: Place; on: boolean; classN
   )
 }
 
+ignoreStrayFiles()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

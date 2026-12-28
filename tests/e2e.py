@@ -1070,6 +1070,54 @@ def audit_log(alice):
     check("no password, token or link is in the log", not leaked, str(leaked))
     check("pages don't repeat", len({e["id"] for e in everything}) == len(everything))
 
+def tagging(alice):
+    bob = person(alice, "tagger")
+    post(alice, "/api/folders", {"path": "tagged"}); folder = node_id(alice, "", "tagged")
+    upload(alice, "tagged/a.txt", b"a"); upload(alice, "tagged/b.txt", b"b"); upload(alice, "secret.txt", b"s")
+    a, b, secret = node_id(alice, "tagged", "a.txt"), node_id(alice, "tagged", "b.txt"), node_id(alice, "", "secret.txt")
+    apply = lambda who, nodes, add=[], remove=[]: post(who, "/api/tags/apply", {"nodes": nodes, "add": add, "remove": remove})[0]
+    of = lambda who, i: sorted(t for n in get(who, f"/api/files?root={folder}")[1]["entries"] if n["id"] == i for t in n["tags"])
+    labels = lambda who: {t["name"]: t["color"] for t in get(who, "/api/tags")[1]}
+    check("a tag is added to several files", apply(alice, [a, b], ["Work"]) == 200 and of(alice, a) == ["Work"] == of(alice, b))
+    check("adding keeps the others", apply(alice, [a], ["ปี 2026, a/b"]) == 200 and of(alice, a) == ["Work", "ปี 2026, a/b"])
+    check("the same letters are the same tag", apply(alice, [b], ["work"]) == 200 and of(alice, b) == ["Work"])
+    post(alice, f"/api/nodes/{folder}/shares", {"user": "tagger", "perms": ["read"]})
+    check("seeing is enough to tag", apply(bob, [a], ["mine"]) == 200 and of(bob, a) == ["mine"])
+    check("and tags are one's own", of(alice, a) == ["Work", "ปี 2026, a/b"] and "mine" not in labels(alice) and list(labels(bob)) == ["mine"])
+    check("what can't be seen can't be tagged", apply(bob, [secret], ["mine"]) == 404)
+    check("removing takes only that one", apply(alice, [a, b], [], ["Work"]) == 200 and of(alice, a) == ["ปี 2026, a/b"] and of(alice, b) == [])
+    check("a tag stays without files", "Work" in labels(alice))
+    check("twenty at most", apply(alice, [a], [f"n{i}" for i in range(20)]) == 400 and of(alice, a) == ["ปี 2026, a/b"] and "n0" not in labels(alice))
+    change = lambda **r: post(alice, "/api/tags/change", r)[0]
+    check("a colour", change(name="Work", color="red") == 200 and labels(alice)["Work"] == "red")
+    check("only known colours", change(name="Work", color="url(x)") == 400)
+    apply(alice, [a, b], ["Work"])
+    check("renaming keeps files and colour", change(name="Work", to="Office") == 200 and labels(alice)["Office"] == "red" and "Office" in of(alice, b))
+    check("to the same name in other letters", change(name="Office", to="OFFICE") == 200 and "OFFICE" in labels(alice))
+    post(alice, "/api/tags", {"name": "Home", "color": "green"})
+    check("no two of a name", post(alice, "/api/tags", {"name": "home"})[0] == 409 and change(name="OFFICE", to="home") == 409)
+    check("unless they are to be joined", change(name="OFFICE", to="Home", merge=True) == 200 and "OFFICE" not in labels(alice)
+          and "Home" in of(alice, b) and labels(alice)["Home"] == "green")
+    check("deleting takes it off every file", post(alice, "/api/tags/delete", {"name": "Home"})[0] == 200 and of(alice, b) == [] and "Home" not in labels(alice))
+    check("an empty name is refused", post(alice, "/api/tags", {"name": "  "})[0] == 400)
+
+def recently(alice):
+    bob = person(alice, "recent")
+    check("nothing recent for a new account", get(bob, "/api/recent")[1] == [])
+    upload(bob, "old.txt", b"one"); time.sleep(0.1); upload(bob, "new.txt", b"two")
+    names = lambda who: [n["name"] for n in get(who, "/api/recent")[1]]
+    check("newest first, only one's own", names(bob) == ["new.txt", "old.txt"])
+    time.sleep(0.1); upload(bob, "old.txt", b"changed")
+    check("a changed file comes to the top", names(bob) == ["old.txt", "new.txt"])
+    time.sleep(0.1); post(bob, "/api/move", {"from": "new.txt", "to": "renamed.txt"})
+    check("a rename doesn't", names(bob) == ["old.txt", "renamed.txt"])
+    post(bob, "/api/trash", {"path": "old.txt"})
+    check("nor is what was deleted shown", names(bob) == ["renamed.txt"])
+    post(alice, "/api/folders", {"path": "news"}); upload(alice, "news/shared.txt", b"s"); upload(alice, "unshared.txt", b"u")
+    post(alice, f"/api/nodes/{node_id(alice, '', 'news')}/shares", {"user": "recent", "perms": ["read"]})
+    check("what is shared with one shows, nothing else", sorted(names(bob)) == ["renamed.txt", "shared.txt"])
+    check("saying whose it is", {n["name"]: n.get("owner", "mine") for n in get(bob, "/api/recent")[1]} == {"renamed.txt": "mine", "shared.txt": "alice"})
+
 def webdav(alice):
     pw = post(alice, "/api/me/app-passwords", {"name": "test"})[1]["password"]
     def dav(method, path, body=None, headers=None, user="alice", password=pw):
@@ -1249,6 +1297,8 @@ try:
     sharing(alice)
     hand_over(alice)
     audit_log(alice)
+    tagging(alice)
+    recently(alice)
     twice_at_once(alice)
     no_flood(alice)
     webdav(alice)

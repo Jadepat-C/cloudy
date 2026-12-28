@@ -1,11 +1,14 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ArrowUp, Download, Eye, FileSpreadsheet, FileText, FolderInput, FolderOpen, FolderPlus, FolderUp, Info, Lock, Pencil, Plus, Presentation, Share2, Star, StarOff, Trash2, Upload, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Download, Eye, FileSpreadsheet, FileText, FolderInput, FolderOpen, FolderPlus, FolderUp, Info, Lock, Pencil, Plus, Presentation, Share2, Star, StarOff, Tag, Trash2, Upload, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
 import { api, contentUrl, day, errorText, fail, features, fileKind, hashFor, opensInEditor, isOffice, join, query, size, when, type Listing, type Node, type Version } from './api'
+import { endDrag, fromComputer, MOVED, startDrag, useDrop } from './dnd'
 import { FileMark } from './FileMark'
+import { FOLDERS_CHANGED } from './FolderTree'
 import { Activity } from './History'
 import { FolderPicker } from './Picker'
 import { Sharing } from './Sharing'
+import { Chips, TagPicker, TAGGED } from './tags'
 import { ask, Dialog, Empty, Menu, tell, type MenuItem } from './ui'
 import { Viewer, type Seen } from './Viewer'
 import { addUploads, dropped, picked, useUploaded } from './uploads'
@@ -22,7 +25,7 @@ function sorted(nodes: Node[], { by, up }: Sort) {
 }
 
 /** Moves things to the trash. Undo is offered for one's own files, where restoring is always allowed. */
-async function remove(root: string | null, nodes: Node[], reload: () => void) {
+export async function remove(root: string | null, nodes: Node[], reload: () => void) {
   const trashed: string[] = []
   const failed: string[] = []
   for (const n of nodes) {
@@ -53,6 +56,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
   const [panel, setPanel] = useState<{ view: 'details' | 'share'; node: Node } | null>(null)
   const [moving, setMoving] = useState<Node[] | null>(null)
+  const [tagging, setTagging] = useState<Node[] | null>(null)
   const [moveError, setMoveError] = useState('')
   const picker = useRef<HTMLInputElement>(null)
   const folderPicker = useRef<HTMLInputElement>(null)
@@ -84,6 +88,16 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     return () => clearInterval(timer)
   }, [load])
   useUploaded(load)
+  useEffect(() => {
+    const on = () => (setChosen(new Set()), load())
+    addEventListener(MOVED, on)
+    addEventListener(TAGGED, load)
+    return () => (removeEventListener(MOVED, on), removeEventListener(TAGGED, load))
+  }, [load])
+  const folders = listing?.entries.filter((n) => n.is_dir).map((n) => n.path).join('\n')
+  useEffect(() => {
+    if (folders !== undefined && !root) dispatchEvent(new Event(FOLDERS_CHANGED))
+  }, [folders, root])
 
   const nodes = sorted(
     (listing?.entries ?? []).filter((n) => !filter || n.name.toLowerCase().includes(filter.toLowerCase())),
@@ -136,6 +150,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     can('download') && { label: n.is_dir ? 'Download as zip' : 'Download', icon: Download, href: contentUrl(root, n.path), download: true },
     can('share') && { label: 'Share', icon: Share2, onSelect: () => setPanel({ view: 'share', node: n }) },
     { label: n.favourite ? 'Remove favourite' : 'Add to favourites', icon: n.favourite ? StarOff : Star, onSelect: () => void api(`/nodes/${n.id}/mark`, { favourite: !n.favourite }).then(load, fail) },
+    { label: 'Tags', icon: Tag, onSelect: () => setTagging([n]) },
     { label: 'Details', icon: Info, onSelect: () => setPanel({ view: 'details', node: n }) },
     can('write') && { label: 'Rename', icon: Pencil, onSelect: () => void rename(n) },
     can('write') && { label: 'Move', icon: FolderInput, onSelect: () => (setMoveError(''), setMoving([n])) },
@@ -149,6 +164,15 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     features.office && { label: 'Presentation', icon: Presentation, onSelect: () => void newDocument('pptx', 'presentation') },
     { label: 'Upload a folder', icon: FolderUp, onSelect: () => folderPicker.current?.click() },
   ]
+
+  // a right-click on one of several selected rows is about all of them
+  const forSelected: MenuItem[] = [
+    { label: `Tags for ${selected.length} items`, icon: Tag, onSelect: () => setTagging(selected) },
+    can('write') && { label: `Move ${selected.length} items`, icon: FolderInput, onSelect: () => (setMoveError(''), setMoving(selected)) },
+    can('write') && { label: `Delete ${selected.length} items`, icon: Trash2, danger: true, onSelect: () => (setChosen(new Set()), void remove(root, selected, load)) },
+  ]
+  // and on the space around the rows, about the folder
+  const forFolder: MenuItem[] = [{ label: 'Upload files', icon: Upload, onSelect: () => picker.current?.click() }, ...create.map((i) => i && (i.label === 'Folder' ? { ...i, label: 'New folder' } : i.label === 'Upload a folder' ? i : { ...i, label: `New ${i.label.toLowerCase()}` }))]
 
   const column = (by: Sort['by'], label: string, className: string) => (
     <button
@@ -174,26 +198,22 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     <section
       className={`sheet flex min-h-0 flex-1 flex-col ${dragging ? '!border-accent ring-2 ring-accent' : ''}`}
       onDragOver={(e) => {
-        if (!can('write') || !e.dataTransfer.types.includes('Files')) return
+        if (!can('write') || !fromComputer(e)) return
         e.preventDefault()
         setDragging(true)
       }}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as globalThis.Node | null) && setDragging(false)}
+      // a folder inside takes its own drops
+      onDropCapture={() => setDragging(false)}
       onDrop={(e) => {
         e.preventDefault()
-        setDragging(false)
-        if (can('write')) dropped(e.dataTransfer).then((files) => addUploads(files, root, dir), fail)
+        if (can('write') && fromComputer(e)) dropped(e.dataTransfer).then((files) => addUploads(files, root, dir), fail)
       }}
     >
       <header className="flex min-h-14 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <nav className="flex min-w-0 flex-1 basis-full flex-wrap items-baseline gap-x-1.5 sm:basis-48" aria-label="Folder">
-          {crumbs.slice(0, -1).map((c) => (
-            <span key={c.href} className="flex min-w-0 items-baseline gap-1.5 text-muted">
-              <a className="max-w-40 truncate hover:text-ink hover:underline" href={c.href}>
-                {c.name}
-              </a>
-              /
-            </span>
+          {crumbs.slice(0, -1).map((c, i) => (
+            <Crumb key={c.href} root={root} path={parts.slice(0, i).join('/')} name={c.name} href={c.href} enabled={can('write')} />
           ))}
           <h1 className="min-w-0 truncate text-xl font-semibold">
             <a href={crumbs.at(-1)!.href}>{crumbs.at(-1)!.name}</a>
@@ -232,6 +252,9 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
             <X size={16} />
           </button>
           <span className="flex-1 font-medium">{selected.length} selected</span>
+          <button className="btn !py-1" onClick={() => setTagging(selected)}>
+            <Tag size={15} /> Tags
+          </button>
           {can('write') && (
             <>
               <button className="btn !py-1" onClick={() => (setMoveError(''), setMoving(selected))}>
@@ -258,7 +281,8 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
           {error}
         </p>
       )}
-      <div ref={scroller} className="min-h-0 flex-1 overflow-auto">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-auto" data-context={can('write') || undefined}>
+        {can('write') && <Menu label="In this folder" className="hidden" items={forFolder} />}
         {!listing && !error && <p className="p-4 text-muted">Loading…</p>}
         {listing && nodes.length === 0 && (
           <Empty icon={FolderOpen} title={filter ? 'No names match.' : 'Nothing here yet.'}>
@@ -270,11 +294,20 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
             const n = nodes[v.index]
             if (!n) return null
             const name = `min-w-0 truncate text-left hover:underline ${n.is_dir ? 'font-medium' : ''}`
+            const movable = can('write') && !isPrivate(n)
             return (
-              <div
+              <Row
                 key={n.id}
+                root={root}
+                node={n}
+                target={movable && n.is_dir}
                 className={`absolute inset-x-0 flex items-center gap-3 border-b border-line/60 px-3 ${chosen.has(n.id) ? 'bg-accent-soft' : 'hover:bg-paper-2'}`}
                 style={{ top: v.start, height: v.size }}
+                draggable={movable}
+                data-context
+                // a selected row brings the rest of the selection along
+                onDragStart={(e) => startDrag(e, root, chosen.has(n.id) ? selected : [n])}
+                onDragEnd={endDrag}
               >
                 <input type="checkbox" className={`size-4 shrink-0 ${isPrivate(n) ? 'invisible' : ''}`} aria-label={`Select ${n.name}`} checked={chosen.has(n.id)} onChange={() => toggle(n.id)} />
                 <FileMark name={n.name} folder={n.is_dir} thumb={n.thumb ? n : null} />
@@ -284,11 +317,11 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
                       Private folder <Lock size={13} className="text-muted" />
                     </a>
                   ) : n.is_dir ? (
-                    <a className={name} href={hashFor(root, n.path)}>
+                    <a draggable={!movable} className={name} href={hashFor(root, n.path)}>
                       {n.name}
                     </a>
                   ) : opensInEditor(n.name, can('download')) ? (
-                    <a className={name} href={`#/edit/${n.id}`}>
+                    <a draggable={!movable} className={name} href={`#/edit/${n.id}`}>
                       {n.name}
                     </a>
                   ) : viewable(n) ? (
@@ -296,25 +329,21 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
                       {n.name}
                     </button>
                   ) : can('download') ? (
-                    <a className={name} href={contentUrl(root, n.path)} download>
+                    <a draggable={!movable} className={name} href={contentUrl(root, n.path)} download>
                       {n.name}
                     </a>
                   ) : (
                     <span className="min-w-0 truncate">{n.name}</span>
                   )}
                   {n.favourite && <Star size={13} className="shrink-0 fill-current text-[#d99a1e]" aria-label="Favourite" />}
-                  {n.tags?.map((t) => (
-                    <a key={t} href={`#/tag/${encodeURIComponent(t)}`} className="hidden shrink-0 rounded-full bg-lane px-2 text-xs text-muted sm:inline">
-                      {t}
-                    </a>
-                  ))}
+                  <Chips names={n.tags ?? []} />
                 </span>
                 <span className="hidden w-32 shrink-0 text-sm text-muted sm:block" title={when(n.modified)}>
                   {day(n.modified)}
                 </span>
                 <span className="w-16 shrink-0 text-right text-sm text-muted tabular-nums">{n.is_dir ? '' : size(n.size)}</span>
-                <Menu label={`Actions for ${n.name}`} items={actions(n)} />
-              </div>
+                <Menu label={`Actions for ${n.name}`} items={actions(n)} context={selected.length > 1 && chosen.has(n.id) ? forSelected : undefined} />
+              </Row>
             )
           })}
         </div>
@@ -322,7 +351,8 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
 
       {open && <Viewer file={open} around={nodes.filter((n) => !n.is_dir && ((n.thumb && !isOffice(n.name)) || fileKind(n.name))).map((n) => ({ ...n, root, download: can('download') }))} onClose={() => setOpen(null)} />}
       {panel?.view === 'share' && <Sharing node={panel.node} onClose={() => setPanel(null)} />}
-      {panel?.view === 'details' && <Details key={panel.node.id} node={panel.node} can={can} onClose={() => setPanel(null)} onChanged={load} />}
+      {panel?.view === 'details' && <Details key={panel.node.id} node={panel.node} tags={listing?.entries.find((e) => e.id === panel.node.id)?.tags ?? panel.node.tags ?? []} onTags={() => (setPanel(null), setTagging([listing?.entries.find((e) => e.id === panel.node.id) ?? panel.node]))} can={can} onClose={() => setPanel(null)} onChanged={load} />}
+      {tagging && <TagPicker nodes={tagging} onClose={() => setTagging(null)} />}
       {moving && (
         <FolderPicker
           title={`Move ${moving.length === 1 ? `“${moving[0]!.name}”` : `${moving.length} items`} to`}
@@ -335,10 +365,32 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
   )
 }
 
+/** A line of the list. A folder's line is also a place to drop on. */
+function Row({ root, node, target, className, children, ...rest }: { root: string | null; node: Node; target: boolean } & ComponentProps<'div'>) {
+  const { over, handlers } = useDrop(root, node.path, `“${node.name}”`, target)
+  return (
+    <div {...rest} {...handlers} className={`${className} ${over ? '!bg-accent-soft ring-2 ring-accent ring-inset' : ''}`}>
+      {children}
+    </div>
+  )
+}
+
+/** A folder on the way to this one, also a place to drop on. */
+function Crumb({ root, path, name, href, enabled }: { root: string | null; path: string; name: string; href: string; enabled: boolean }) {
+  const { over, handlers } = useDrop(root, path, `“${name}”`, enabled)
+  return (
+    <span className="flex min-w-0 items-baseline gap-1.5 text-muted">
+      <a className={`max-w-40 truncate rounded hover:text-ink hover:underline ${over ? 'bg-accent-soft ring-2 ring-accent' : ''}`} href={href} {...handlers}>
+        {name}
+      </a>
+      /
+    </span>
+  )
+}
+
 /** Beside the files: tags, earlier versions and what happened. */
-function Details({ node, can, onClose, onChanged }: { node: Node; can: (p: 'write' | 'download' | 'share') => boolean; onClose: () => void; onChanged: () => void }) {
+function Details({ node, tags, onTags, can, onClose, onChanged }: { node: Node; tags: string[]; onTags: () => void; can: (p: 'write' | 'download' | 'share') => boolean; onClose: () => void; onChanged: () => void }) {
   const [versions, setVersions] = useState<Version[] | null>(null)
-  const [tags, setTags] = useState(node.tags?.join(', ') ?? '')
 
   const load = useCallback(() => {
     if (!node.is_dir) api<Version[]>(`/versions/${node.id}`).then(setVersions, fail)
@@ -360,16 +412,12 @@ function Details({ node, can, onClose, onChanged }: { node: Node; can: (p: 'writ
           <dd>{when(node.modified)}</dd>
         </dl>
       </div>
-      <form
-        className="flex gap-2"
-        onSubmit={(e) => {
-          e.preventDefault()
-          api(`/nodes/${node.id}/mark`, { tags: tags.split(',').map((t) => t.trim()).filter(Boolean) }).then(() => (tell('Tags saved.'), onChanged()), fail)
-        }}
-      >
-        <input className="field !py-1.5 !text-sm" placeholder="Tags, separated by commas" aria-label="Tags" value={tags} onChange={(e) => setTags(e.target.value)} />
-        <button className="btn">Save</button>
-      </form>
+      <div className="flex flex-wrap items-center gap-2">
+        <Chips names={tags} full />
+        <button className="btn" onClick={onTags}>
+          <Tag size={15} /> Edit tags
+        </button>
+      </div>
       {!node.is_dir && (
         <>
           <h3 className="mt-5 mb-1 font-semibold">Earlier versions</h3>
