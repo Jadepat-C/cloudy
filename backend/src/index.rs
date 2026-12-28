@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -28,7 +28,8 @@ use crate::{
     error::{AppResult, not_found},
     files, kinds,
     library::Node,
-    storage::FILES,
+    office,
+    storage::{FILES, TMP},
     text,
     worker::{Job, Made},
 };
@@ -39,6 +40,8 @@ pub type Offered = Mutex<HashMap<String, (String, String)>>;
 const TRIES: i16 = 3;
 /// What a thumbnail or preview may weigh, and a whole answer.
 const MAX_ANSWER: usize = 16 << 20;
+/// Larger documents are not drawn.
+const MAX_OFFICE: i64 = 50 << 20;
 
 fn cache_file(app: &App, node: Uuid, what: &str) -> PathBuf {
     let id = node.simple().to_string();
@@ -60,11 +63,22 @@ async fn catch_up(app: &App) -> sqlx::Result<()> {
             text_state = excluded.text_state, slow = excluded.slow, thumb_tries = 0, text_tries = 0, body = NULL, ocr = false, taken = NULL,
             width = NULL, height = NULL",
     )
-    .bind(kinds::with_thumbnail())
+    .bind(kinds::with_thumbnail(app.office.is_some()))
     .bind(kinds::with_text())
     .bind(kinds::IMAGE)
     .execute(&app.db)
     .await?;
+    // documents seen before there was a document server to draw them: never tried, so try now
+    if app.office.is_some() {
+        sqlx::query(
+            "UPDATE derived d SET thumb = 0 FROM nodes n
+             WHERE n.id = d.node_id AND d.thumb = 2 AND d.thumb_tries = 0 AND n.trash_id IS NULL AND split_part(n.path, '/', 2) <> 'Private.encrypted'
+               AND lower(substring(n.name from '\\.([^.]*)$')) = ANY($1)",
+        )
+        .bind(kinds::OFFICE)
+        .execute(&app.db)
+        .await?;
+    }
     Ok(())
 }
 
@@ -80,16 +94,17 @@ struct Next {
 
 /// The next thing to do: thumbnails, then the text of documents, then reading photos (slow, and least often wanted).
 /// Within each, what someone is looking at first, then the newest.
-async fn next(app: &App, quiet: i64) -> sqlx::Result<Option<(Next, &'static str)>> {
+async fn next(app: &App, quiet: i64, not_now: &[&str]) -> sqlx::Result<Option<(Next, &'static str)>> {
     for (what, state, tries, order) in [("thumb", "thumb", "thumb_tries", ""), ("text", "text_state", "text_tries", "d.slow, ")] {
         // the order matches the queue's index, so a long queue costs no more than a short one
         let sql = format!(
             "SELECT d.node_id, n.path, n.name, d.mtime_ns, d.size, d.{tries} AS tries FROM derived d CROSS JOIN LATERAL
-                (SELECT path, name FROM nodes WHERE id = d.node_id AND trash_id IS NULL AND mtime_ns = d.mtime_ns AND size = d.size OFFSET 0) n
+                (SELECT path, name FROM nodes WHERE id = d.node_id AND trash_id IS NULL AND mtime_ns = d.mtime_ns AND size = d.size
+                    AND NOT COALESCE(lower(substring(name from '\\.([^.]*)$')), '') = ANY($2) OFFSET 0) n
              WHERE d.{state} = 0 AND d.mtime_ns <= $1
              ORDER BY {order}d.wanted DESC NULLS LAST, d.mtime_ns DESC LIMIT 1"
         );
-        if let Some(n) = sqlx::query_as::<_, Next>(sqlx::AssertSqlSafe(sql)).bind(quiet).fetch_optional(&app.db).await? {
+        if let Some(n) = sqlx::query_as::<_, Next>(sqlx::AssertSqlSafe(sql)).bind(quiet).bind(if what == "thumb" { not_now } else { &[] }).fetch_optional(&app.db).await? {
             return Ok(Some((n, what)));
         }
     }
@@ -102,13 +117,13 @@ enum Failed {
     File(String),
 }
 
-async fn ask(app: &App, client: &reqwest::Client, worker: &str, n: &Next, what: &str) -> Result<Made, Failed> {
+async fn ask(app: &App, client: &reqwest::Client, worker: &str, rel: String, name: &str, what: &str) -> Result<Made, Failed> {
     let token = crate::crypto::new_key();
-    let offered = (format!("{FILES}/{}", n.path), n.name.clone());
+    let offered = (rel, name.to_string());
     app.offered.lock().unwrap_or_else(|e| e.into_inner()).insert(token.clone(), offered);
     let job = Job {
         url: format!("{}/worker/file/{token}", app.cfg.worker_cloudy_url.trim_end_matches('/')),
-        ext: kinds::extension(&n.name),
+        ext: kinds::extension(name),
         what: what.to_string(),
         languages: app.cfg.ocr_languages.clone(),
     };
@@ -177,10 +192,12 @@ async fn keep(app: &App, n: &Next, what: &str, made: Made) -> anyhow::Result<()>
 }
 
 /// Does one piece of work. False = there was nothing to do.
-async fn step(app: &App, client: &reqwest::Client, worker: &str) -> anyhow::Result<bool> {
+async fn step(app: &App, client: &reqwest::Client, worker: &str, office_away: &mut Option<Instant>) -> anyhow::Result<bool> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let quiet = now.saturating_sub(Duration::from_secs(app.cfg.index_quiet)).as_nanos() as i64;
-    let Some((n, what)) = next(app, quiet).await? else { return Ok(false) };
+    // while the document server is away, its files wait and everything else carries on
+    let not_now = if office_away.is_some_and(|since| since.elapsed() < Duration::from_secs(app.cfg.index_every.max(60))) { kinds::OFFICE } else { &[] };
+    let Some((n, what)) = next(app, quiet, not_now).await? else { return Ok(false) };
     let (state, tries) = if what == "thumb" { ("thumb", "thumb_tries") } else { ("text_state", "text_tries") };
     let mark = async |set: String| {
         sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE derived SET {set} WHERE node_id = $1"))).bind(n.node_id).execute(&app.db).await
@@ -189,9 +206,48 @@ async fn step(app: &App, client: &reqwest::Client, worker: &str) -> anyhow::Resu
         mark(format!("{state} = 2")).await?;
         return Ok(true);
     }
+    let drawn = what == "thumb" && kinds::kind(&kinds::extension(&n.name)) == Some(kinds::Kind::Office);
+    if drawn {
+        if app.office.is_none() {
+            // never tried, so that it is once there is a document server
+            mark("thumb = 2, thumb_tries = 0".into()).await?;
+            return Ok(true);
+        }
+        if n.size > MAX_OFFICE {
+            mark("thumb = 2, thumb_tries = 1".into()).await?;
+            return Ok(true);
+        }
+    }
     // counted before starting, so a file that takes the worker down is not tried for ever
     mark(format!("{tries} = {tries} + 1")).await?;
-    match ask(app, client, worker, &n, what).await {
+    // a file we can't read ourselves would look like a server that can't fetch, and hold up all the others
+    if drawn && let Err(e) = app.lib.root.open_read(&format!("{FILES}/{}", n.path)) {
+        tracing::warn!(file = %n.path, error = %e, "couldn't work on a file");
+        return Ok(true);
+    }
+    let made = match app.office.as_ref().filter(|_| drawn) {
+        None => ask(app, client, worker, format!("{FILES}/{}", n.path), &n.name, what).await,
+        // the document server draws the page; the worker makes it into thumbnails like any picture
+        Some(server) => match office::first_page(server, n.node_id, n.mtime_ns, n.size, &n.name).await {
+            office::Picture::Away(why) => {
+                mark(format!("{tries} = {tries} - 1")).await?;
+                *office_away = Some(Instant::now());
+                tracing::warn!(why, "the document server can't draw thumbnails just now");
+                return Ok(true);
+            }
+            office::Picture::Refused(why) => Err(Failed::File(why)),
+            office::Picture::Made(png) => {
+                let page = format!("{TMP}/{}", Uuid::new_v4());
+                let mut file = tokio::fs::File::from_std(app.lib.root.create_new(&page)?);
+                file.write_all(&png).await?;
+                file.flush().await?;
+                let made = ask(app, client, worker, page.clone(), "page.png", what).await;
+                let _ = app.lib.root.remove_file(&page);
+                made
+            }
+        },
+    };
+    match made {
         Ok(made) => {
             if let Err(e) = keep(app, &n, what, made).await {
                 tracing::warn!(file = %n.path, error = %e, "couldn't keep what the worker made");
@@ -212,13 +268,14 @@ pub async fn run(app: App) {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(1200)).redirect(reqwest::redirect::Policy::none()).build();
     let Ok(client) = client else { return };
     let mut idle = 0u32;
+    let mut office_away = None;
     loop {
         // looking for new files costs a pass over them all, so not after every job
         let result = async {
             if idle.is_multiple_of(50) {
                 catch_up(&app).await?;
             }
-            step(&app, &client, &worker).await
+            step(&app, &client, &worker, &mut office_away).await
         }
         .await;
         match result {

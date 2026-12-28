@@ -41,9 +41,13 @@ fn all(kinds: &[Kind]) -> Vec<String> {
         .collect()
 }
 
-/// Extensions that get a thumbnail.
-pub fn with_thumbnail() -> Vec<String> {
-    all(&[Kind::Image, Kind::Raw, Kind::Video, Kind::Pdf])
+/// Extensions that get a thumbnail. Office files need the document server to draw them.
+pub fn with_thumbnail(office: bool) -> Vec<String> {
+    let mut out = all(&[Kind::Image, Kind::Raw, Kind::Video, Kind::Pdf]);
+    if office {
+        out.extend(all(&[Kind::Office]));
+    }
+    out
 }
 /// Extensions whose content is searchable.
 pub fn with_text() -> Vec<String> {

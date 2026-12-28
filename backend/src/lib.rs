@@ -1,4 +1,5 @@
 pub mod access;
+pub mod audit;
 pub mod api;
 pub mod auth;
 mod index;

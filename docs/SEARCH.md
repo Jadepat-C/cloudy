@@ -13,7 +13,7 @@ database and no secrets, its system is read-only, and its network only reaches t
 | Camera RAW | the picture the camera put inside | no |
 | Video | a frame | no |
 | PDF | first page | yes; pages without text by OCR (the first 50 such pages) |
-| Word, Excel, PowerPoint, OpenDocument | no | yes |
+| Word, Excel, PowerPoint, OpenDocument | first page, with [OnlyOffice](OFFICE.md); files up to 50 MB | yes |
 | Text, code, CSV (UTF-8 or Thai Windows) | no | yes |
 
 Files over 300 MB are not opened (videos of any size get a thumbnail). Up to a million characters are kept per file.

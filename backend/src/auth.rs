@@ -153,10 +153,16 @@ pub(crate) async fn create_user(app: &App, username: &str, password: Option<Stri
         }
         app.lib.scan().await?;
     }
+    let by = crate::activity::actor();
+    let by = if by.0.is_some() { by.1.as_str() } else { username };
+    crate::audit::write(&app.db, by, "user_created", username, if is_admin { "administrator" } else { "" }).await;
     Ok(id)
 }
 
-pub(crate) async fn start_session(app: &App, user: Uuid) -> AppResult<CookieJar> {
+pub(crate) async fn start_session(app: &App, user: Uuid, method: &str) -> AppResult<CookieJar> {
+    let (name,): (String,) = sqlx::query_as("SELECT username FROM users WHERE id = $1").bind(user).fetch_one(&app.db).await?;
+    crate::activity::set_actor(Some(user), &name);
+    crate::audit::write(&app.db, &name, "sign_in", &name, method).await;
     let token = random_token();
     sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '30 days')")
         .bind(token_hash(&token))
@@ -208,7 +214,7 @@ pub async fn setup(
         return Err(unauthorized("bad_setup_code"));
     }
     let id = create_user(&app, &r.username.trim().to_lowercase(), Some(r.password), true).await?;
-    Ok((start_session(&app, id).await?, Json(json!({ "ok": true }))).into_response())
+    Ok((start_session(&app, id, "the setup code").await?, Json(json!({ "ok": true }))).into_response())
 }
 
 #[derive(Deserialize)]
@@ -284,7 +290,10 @@ pub async fn login(
     // an unknown name costs the same time as a wrong password
     let hash = row.as_ref().and_then(|r| r.2.clone()).unwrap_or_else(|| app.dummy_hash.clone());
     let ok = verify_password(r.password, hash).await?;
-    let Some((id, username, _, secret, last)) = row.filter(|_| ok) else { return Err(fail("bad_login")) };
+    let Some((id, username, _, secret, last)) = row.filter(|_| ok) else {
+        crate::audit::failed(&app.db, &r.username, "password").await;
+        return Err(fail("bad_login"));
+    };
     if let Some(secret) = secret {
         if r.code.trim().is_empty() {
             return Err(unauthorized("totp_required"));
@@ -297,10 +306,12 @@ pub async fn login(
                 .execute(&app.db)
                 .await?;
             if used.rows_affected() != 1 {
+                crate::audit::failed(&app.db, &username, "two-factor code").await;
                 return Err(fail("totp_invalid"));
             }
             app.limiter.clear(&account);
-            return Ok((start_session(&app, id).await?, Json(json!({ "ok": true }))).into_response());
+            crate::audit::write(&app.db, &username, "recovery_code_used", &username, "").await;
+            return Ok((start_session(&app, id, "password and recovery code").await?, Json(json!({ "ok": true }))).into_response());
         };
         let claimed = sqlx::query("UPDATE users SET totp_last_step = $2 WHERE id = $1 AND (totp_last_step IS NULL OR totp_last_step < $2)")
             .bind(id)
@@ -308,17 +319,24 @@ pub async fn login(
             .execute(&app.db)
             .await?;
         if claimed.rows_affected() != 1 {
+            crate::audit::failed(&app.db, &username, "two-factor code").await;
             return Err(fail("totp_invalid"));
         }
     }
     app.limiter.clear(&account);
-    Ok((start_session(&app, id).await?, Json(json!({ "ok": true }))).into_response())
+    Ok((start_session(&app, id, "password").await?, Json(json!({ "ok": true }))).into_response())
 }
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> AppResult<Response> {
     let jar = CookieJar::from_headers(&headers);
     if let Some(c) = jar.get(COOKIE) {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1").bind(token_hash(c.value())).execute(&app.db).await?;
+        let gone: Option<(String,)> = sqlx::query_as("DELETE FROM sessions s USING users u WHERE s.token_hash = $1 AND u.id = s.user_id RETURNING u.username")
+            .bind(token_hash(c.value()))
+            .fetch_optional(&app.db)
+            .await?;
+        if let Some((name,)) = gone {
+            crate::audit::write(&app.db, &name, "sign_out", &name, "").await;
+        }
     }
     Ok((jar.remove(Cookie::build(COOKIE).path("/")), Json(json!({ "ok": true }))).into_response())
 }
@@ -367,6 +385,7 @@ pub async fn change_password(State(app): State<App>, Auth(u): Auth, headers: Hea
     sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(u.id).bind(hash).execute(&app.db).await?;
     let keep = CookieJar::from_headers(&headers).get(COOKIE).map(|c| token_hash(c.value())).unwrap_or_default();
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2").bind(u.id).bind(keep).execute(&app.db).await?;
+    crate::audit::log(&app.db, "password_changed", &u.username, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -409,6 +428,7 @@ pub async fn totp_enable(State(app): State<App>, Auth(u): Auth, Json(r): Json<Co
         .bind(hashes)
         .execute(&app.db)
         .await?;
+    crate::audit::log(&app.db, "twofa_enabled", &u.username, "").await;
     Ok(Json(json!({ "recovery": codes })))
 }
 
@@ -424,6 +444,7 @@ pub async fn totp_disable(State(app): State<App>, Auth(u): Auth, headers: Header
         .bind(u.id)
         .execute(&app.db)
         .await?;
+    crate::audit::log(&app.db, "twofa_disabled", &u.username, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -458,11 +479,15 @@ pub async fn add_app_password(State(app): State<App>, Auth(u): Auth, Json(r): Js
         .bind(token_hash(&password))
         .execute(&app.db)
         .await?;
+    crate::audit::log(&app.db, "app_password_created", name, "").await;
     Ok(Json(json!({ "password": password })))
 }
 
 pub async fn remove_app_password(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
-    sqlx::query("DELETE FROM app_passwords WHERE id = $1 AND user_id = $2").bind(id).bind(u.id).execute(&app.db).await?;
+    let gone: Option<(String,)> = sqlx::query_as("DELETE FROM app_passwords WHERE id = $1 AND user_id = $2 RETURNING name").bind(id).bind(u.id).fetch_optional(&app.db).await?;
+    if let Some((name,)) = gone {
+        crate::audit::log(&app.db, "app_password_removed", &name, "").await;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -516,6 +541,11 @@ pub async fn edit_user(State(app): State<App>, Auth(u): Auth, Path(name): Path<S
     if id == u.id {
         return Err(bad("not_yourself"));
     }
+    let changed = [
+        r.password.is_some().then_some("new password"),
+        r.reset_2fa.then_some("2FA turned off"),
+        r.disabled.map(|d| if d { "deactivated" } else { "activated" }),
+    ];
     if let Some(password) = r.password {
         check_password(&password)?;
         let hash = hash_password(password).await?;
@@ -532,6 +562,7 @@ pub async fn edit_user(State(app): State<App>, Auth(u): Auth, Path(name): Path<S
     }
     sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&app.db).await?;
     sqlx::query("DELETE FROM app_passwords WHERE user_id = $1").bind(id).execute(&app.db).await?;
+    crate::audit::log(&app.db, "user_updated", &name, &changed.into_iter().flatten().collect::<Vec<_>>().join(", ")).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -557,6 +588,7 @@ pub async fn invite(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Val
         .bind(token_hash(&token))
         .execute(&app.db)
         .await?;
+    crate::audit::log(&app.db, "invite_created", "", "").await;
     Ok(Json(json!({ "token": token })))
 }
 
@@ -598,7 +630,7 @@ pub async fn signup(
     }
     let id = create_user(&app, &username, Some(r.password), false).await?;
     sqlx::query("DELETE FROM invites WHERE token_hash = $1").bind(&invite).execute(&app.db).await?;
-    Ok((start_session(&app, id).await?, Json(json!({ "ok": true }))).into_response())
+    Ok((start_session(&app, id, "a new account").await?, Json(json!({ "ok": true }))).into_response())
 }
 
 /// Cookie requests that change something must come from our own pages.

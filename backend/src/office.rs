@@ -83,6 +83,14 @@ impl Office {
         path.starts_with('/').then(|| format!("{}{path}", self.internal))
     }
 
+    async fn healthy(&self) -> bool {
+        let answer = self.http.get(format!("{}/healthcheck", self.internal)).timeout(Duration::from_secs(10)).send().await;
+        match answer.and_then(|r| r.error_for_status()) {
+            Ok(r) => r.text().await.is_ok_and(|t| t.trim() == "true"),
+            Err(_) => false,
+        }
+    }
+
     fn mac(&self, data: &str) -> Hmac<Sha256> {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes()).expect("any key length");
         mac.update(data.as_bytes());
@@ -483,6 +491,73 @@ pub async fn mention(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uui
 }
 
 /// Asks the document server for something (its "command service").
+pub enum Picture {
+    /// PNG
+    Made(Vec<u8>),
+    /// the document server can't be reached or is set up wrong: not this file's fault
+    Away(String),
+    /// this file can't be drawn (damaged, or it has a password)
+    Refused(String),
+}
+
+/// Has the document server draw the first page of a file, for its thumbnail.
+pub async fn first_page(office: &Office, node: Uuid, mtime_ns: i64, size: i64, name: &str) -> Picture {
+    let proof = hex::encode(office.mac(&format!("file:{node}")).finalize().into_bytes());
+    let mut ask = json!({
+        "async": false,
+        "filetype": extension(name),
+        "outputtype": "png",
+        // the server keeps results by key and may be shared with other apps: the key names this app and this content
+        "key": format!("cloudy-thumb-{}-{mtime_ns}-{size}", node.simple()),
+        "title": name,
+        "url": format!("{}/office/file/{node}?t={proof}", office.cloudy),
+        "thumbnail": { "aspect": 1, "first": true, "width": 1000, "height": 1400 },
+    });
+    ask["token"] = office.sign(&ask).into();
+    let sent = office.http.post(format!("{}/converter", office.internal))
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .timeout(Duration::from_secs(120))
+        .body(ask.to_string())
+        .send()
+        .await;
+    let answer: Value = match sent.and_then(|r| r.error_for_status()) {
+        // a file that keeps the converter busy for ever is that file's fault
+        Err(e) if e.is_timeout() && !e.is_connect() => return Picture::Refused("the conversion took too long".into()),
+        // an error from a server that is otherwise well is about this file
+        Err(e) if e.is_status() && office.healthy().await => return Picture::Refused(e.without_url().to_string()),
+        Err(e) => return Picture::Away(e.without_url().to_string()),
+        Ok(r) => match r.bytes().await.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(v) => v,
+            None => return Picture::Away("no readable answer".into()),
+        },
+    };
+    match answer["error"].as_i64() {
+        // it couldn't fetch the file, its database failed, or it refused our token
+        Some(e @ (-4 | -6 | -8)) => return Picture::Away(format!("conversion error {e}")),
+        Some(e) => return Picture::Refused(format!("conversion error {e}")),
+        None => {}
+    }
+    let Some(url) = answer["fileUrl"].as_str().and_then(|u| office.reachable(u)) else { return Picture::Refused("no picture came back".into()) };
+    let fetched = async {
+        let mut response = office.http.get(url).send().await?.error_for_status()?;
+        let mut png = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            png.extend_from_slice(&chunk);
+            if png.len() > 20 << 20 {
+                break;
+            }
+        }
+        Ok::<_, reqwest::Error>(png)
+    };
+    match fetched.await {
+        Ok(png) if png.starts_with(b"\x89PNG") && png.len() <= 20 << 20 => Picture::Made(png),
+        Ok(_) => Picture::Refused("what came back is not a picture".into()),
+        Err(e) if office.healthy().await => Picture::Refused(e.without_url().to_string()),
+        Err(e) => Picture::Away(e.without_url().to_string()),
+    }
+}
+
 async fn command(office: &Office, mut body: Value) -> anyhow::Result<Value> {
     body["token"] = office.sign(&body).into();
     let response = office.http.post(format!("{}/command", office.internal)).header("content-type", "application/json").body(body.to_string()).send().await?;

@@ -30,12 +30,18 @@ pub async fn track(req: Request, next: Next) -> Response {
     ACTOR.scope(Default::default(), next.run(req)).await
 }
 
+/// Runs something to its end even if the request is dropped, still in the name of whoever asked.
+pub fn detached<T: Send + 'static>(task: impl Future<Output = T> + Send + 'static) -> tokio::task::JoinHandle<T> {
+    let who = ACTOR.try_with(|a| a.clone()).unwrap_or_default();
+    tokio::spawn(ACTOR.scope(who, task))
+}
+
 pub fn set_actor(id: Option<Uuid>, name: &str) {
     let _ = ACTOR.try_with(|a| a.set((id, name.to_string())));
 }
 
 /// Who is acting; outside a request, the server itself.
-fn actor() -> (Option<Uuid>, String) {
+pub fn actor() -> (Option<Uuid>, String) {
     ACTOR.try_with(|a| a.get().cloned()).ok().flatten().unwrap_or((None, "server".into()))
 }
 

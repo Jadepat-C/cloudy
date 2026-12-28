@@ -95,7 +95,8 @@ pub struct GrantReq {
     role: Option<Uuid>,
 }
 
-async fn put_grant(app: &App, by: &User, node: &Node, r: &GrantReq, limit: u8) -> AppResult<()> {
+/// Answers the rights actually given.
+async fn put_grant(app: &App, by: &User, node: &Node, r: &GrantReq, limit: u8) -> AppResult<Vec<&'static str>> {
     // one's own folder as a whole holds the private one
     if node.path == by.username || crate::private::is_private(&node.path) {
         return Err(bad("cant_share_this"));
@@ -143,7 +144,7 @@ async fn put_grant(app: &App, by: &User, node: &Node, r: &GrantReq, limit: u8) -
             inbox::tell(app, id, "shared", &by.username, node).await?;
         }
     }
-    Ok(())
+    Ok(to_names(perms))
 }
 
 pub async fn add_grant(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Json(r): Json<GrantReq>) -> AppResult<Json<Value>> {
@@ -154,7 +155,9 @@ pub async fn add_grant(State(app): State<App>, Auth(u): Auth, Path(node): Path<U
     } else {
         access::require(&app, &u, &n.path, SHARE).await?
     };
-    put_grant(&app, &u, &n, &r, limit).await?;
+    let given = put_grant(&app, &u, &n, &r, limit).await?;
+    let whom = r.user.clone().unwrap_or_else(|| format!("group {}", r.group.as_deref().unwrap_or_default()));
+    crate::audit::log(&app.db, "share_added", &n.path, &format!("with {whom}: {}", given.join(", "))).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -169,7 +172,15 @@ async fn may_manage(app: &App, u: &User, node: Uuid) -> AppResult<()> {
 pub async fn remove_grant(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
     let (node,): (Uuid,) = sqlx::query_as("SELECT node_id FROM grants WHERE id = $1").bind(id).fetch_optional(&app.db).await?.ok_or_else(not_found)?;
     may_manage(&app, &u, node).await?;
+    let (path, whom): (String, String) = sqlx::query_as(
+        "SELECT n.path, COALESCE(u.username, 'group ' || g.name, '') FROM grants x JOIN nodes n ON n.id = x.node_id
+         LEFT JOIN users u ON u.id = x.user_id LEFT JOIN groups g ON g.id = x.group_id WHERE x.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&app.db)
+    .await?;
     sqlx::query("DELETE FROM grants WHERE id = $1").bind(id).execute(&app.db).await?;
+    crate::audit::log(&app.db, "share_removed", &path, &format!("from {whom}")).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -211,13 +222,15 @@ pub async fn add_link(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uu
     .execute(&app.db)
     .await?;
     activity::record(&app.db, &n, "link_created", "").await;
+    crate::audit::log(&app.db, "link_created", &n.path, if r.upload_only { "upload only" } else { "download" }).await;
     Ok(Json(json!({ "token": token })))
 }
 
 pub async fn remove_link(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
     let (node,): (Uuid,) = sqlx::query_as("SELECT node_id FROM links WHERE id = $1").bind(id).fetch_optional(&app.db).await?.ok_or_else(not_found)?;
-    access::node(&app, &u, node, SHARE).await?;
+    let n = access::node(&app, &u, node, SHARE).await?;
     sqlx::query("DELETE FROM links WHERE id = $1").bind(id).execute(&app.db).await?;
+    crate::audit::log(&app.db, "link_removed", &n.path, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -259,12 +272,14 @@ pub async fn put_group(State(app): State<App>, Auth(u): Auth, Json(r): Json<Grou
         sqlx::query("INSERT INTO group_members (group_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING").bind(group).bind(id).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    crate::audit::log(&app.db, "group_saved", name, &r.members.join(", ")).await;
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn remove_group(State(app): State<App>, Auth(u): Auth, Path(name): Path<String>) -> AppResult<Json<Value>> {
     admin(&u)?;
-    sqlx::query("DELETE FROM groups WHERE name = $1").bind(name).execute(&app.db).await?;
+    sqlx::query("DELETE FROM groups WHERE name = $1").bind(&name).execute(&app.db).await?;
+    crate::audit::log(&app.db, "group_deleted", &name, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -300,6 +315,7 @@ pub async fn add_team(State(app): State<App>, Auth(u): Auth, Json(r): Json<TeamR
     // whoever makes it starts as its manager
     let perms: Vec<String> = to_names(access::ALL).into_iter().map(String::from).collect();
     put_grant(&app, &u, &n, &GrantReq { user: Some(u.username.clone()), group: None, perms, role: None }, access::ALL).await?;
+    crate::audit::log(&app.db, "team_created", &n.path, "").await;
     Ok(Json(json!({ "id": n.id })))
 }
 
@@ -315,16 +331,17 @@ pub async fn set_quota(State(app): State<App>, Auth(u): Auth, Json(r): Json<Quot
     match r.bytes {
         Some(b) if b >= 0 => {
             sqlx::query("INSERT INTO quotas (top, bytes) VALUES ($1, $2) ON CONFLICT (top) DO UPDATE SET bytes = $2")
-                .bind(r.top)
+                .bind(&r.top)
                 .bind(b)
                 .execute(&app.db)
                 .await?;
         }
         Some(_) => return Err(bad("bad_request")),
         None => {
-            sqlx::query("DELETE FROM quotas WHERE top = $1").bind(r.top).execute(&app.db).await?;
+            sqlx::query("DELETE FROM quotas WHERE top = $1").bind(&r.top).execute(&app.db).await?;
         }
     }
+    crate::audit::log(&app.db, "quota_set", &r.top, &r.bytes.map_or("no limit".to_string(), |b| format!("{b} bytes"))).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -437,12 +454,16 @@ pub async fn put_role(State(app): State<App>, Auth(u): Auth, Json(r): Json<RoleR
             .await?;
     }
     tx.commit().await?;
+    crate::audit::log(&app.db, "role_saved", name, &perms.join(", ")).await;
     Ok(Json(json!({ "ok": true })))
 }
 
 /// Those who have it keep the rights they have now.
 pub async fn remove_role(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
     admin(&u)?;
-    sqlx::query("DELETE FROM roles WHERE id = $1").bind(id).execute(&app.db).await?;
+    let gone: Option<(String,)> = sqlx::query_as("DELETE FROM roles WHERE id = $1 RETURNING name").bind(id).fetch_optional(&app.db).await?;
+    if let Some((name,)) = gone {
+        crate::audit::log(&app.db, "role_removed", &name, "").await;
+    }
     Ok(Json(json!({ "ok": true })))
 }

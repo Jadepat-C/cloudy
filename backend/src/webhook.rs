@@ -187,6 +187,8 @@ pub async fn add(State(app): State<App>, Auth(u): Auth, Json(r): Json<New>) -> A
         .bind(crate::crypto::seal(&secret))
         .execute(&app.db)
         .await?;
+    let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    crate::audit::log(&app.db, "webhook_added", &host, "").await;
     // shown once, for the receiving end to check signatures with
     Ok(Json(json!({ "secret": secret })))
 }
@@ -194,6 +196,7 @@ pub async fn add(State(app): State<App>, Auth(u): Auth, Json(r): Json<New>) -> A
 pub async fn remove(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
     admin(&u)?;
     sqlx::query("DELETE FROM webhooks WHERE id = $1 AND user_id = $2").bind(id).bind(u.id).execute(&app.db).await?;
+    crate::audit::log(&app.db, "webhook_removed", "", "").await;
     Ok(Json(json!({ "ok": true })))
 }
 

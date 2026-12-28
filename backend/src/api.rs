@@ -281,6 +281,9 @@ async fn housekeeping(app: App) {
         if let Err(e) = index::clean_cache(&app).await {
             tracing::error!(error = %e, "removing old thumbnails failed");
         }
+        if let Err(e) = crate::audit::forget_old(&app.db).await {
+            tracing::error!(error = %e, "removing old audit entries failed");
+        }
         if let Err(e) = office::forget_old(&app.db).await {
             tracing::error!(error = %e, "removing old editing sessions failed");
         }
@@ -433,6 +436,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/users", get(auth::list_users))
         .route("/admin/users", post(auth::add_user))
         .route("/admin/users/{name}", post(auth::edit_user))
+        .route("/admin/audit", get(crate::audit::list))
         .route("/admin/signin", get(signin::get).post(signin::set))
         .route("/admin/sso", post(sso::add))
         .route("/admin/sso/{id}", post(sso::change).delete(sso::remove))
@@ -524,7 +528,8 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
             .nest_service("/assets", assets)
             .fallback_service(ServeDir::new(&app.cfg.static_dir).fallback(ServeFile::new(index)));
     }
-    let router = router.layer(axum::middleware::from_fn(cache_headers)).layer(axum::middleware::from_fn(activity::track));
+    let router = router.layer(axum::middleware::from_fn(cache_headers)).layer(axum::middleware::from_fn(activity::track))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), crate::audit::address));
     // the editor's script and frame come from the document server
     let editor_origin = app.office.as_ref().map_or(String::new(), |o| format!(" {}", o.browser_origin()));
     let policy = HeaderValue::from_str(&format!(

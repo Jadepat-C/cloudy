@@ -180,6 +180,7 @@ pub async fn add_finish(State(app): State<App>, Auth(u): Auth, headers: HeaderMa
     if done.rows_affected() == 0 {
         return Err(conflict("already_exists"));
     }
+    crate::audit::log(&app.db, "passkey_added", &u.username, if name.is_empty() { "Passkey" } else { &name }).await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -225,6 +226,7 @@ pub async fn login_finish(State(app): State<App>, headers: HeaderMap, Json(r): J
     check_client(&client, "webauthn.get", &sent, &app.cfg.origins()).ok_or_else(refused)?;
     let (_, count, _) = check_authenticator(&data, &rp_id(&app)?).ok_or_else(refused)?;
     if !verify(alg.into(), &key, &data, &client, &signed) {
+        crate::audit::write(&app.db, "", "sign_in_failed", "", "passkey").await;
         return Err(refused());
     }
     // a counter that goes backwards means the key was copied; many authenticators always say 0
@@ -234,7 +236,7 @@ pub async fn login_finish(State(app): State<App>, headers: HeaderMap, Json(r): J
         return Err(refused());
     }
     sqlx::query("UPDATE passkeys SET sign_count = $2, last_used = now() WHERE id = $1").bind(id).bind(count).execute(&app.db).await?;
-    Ok((auth::start_session(&app, owner).await?, Json(json!({ "ok": true }))).into_response())
+    Ok((auth::start_session(&app, owner, "passkey").await?, Json(json!({ "ok": true }))).into_response())
 }
 
 pub async fn mine(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
@@ -252,6 +254,7 @@ pub async fn remove(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>)
     }
     signin::still_reachable(&app.db, &mut tx, u.id).await?;
     tx.commit().await?;
+    crate::audit::log(&app.db, "passkey_removed", &u.username, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 

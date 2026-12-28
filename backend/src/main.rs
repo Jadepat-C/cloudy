@@ -68,12 +68,14 @@ async fn main() -> anyhow::Result<()> {
         Command::Reset2fa { username, database_url } => {
             let db = sqlx::PgPool::connect(&database_url).await?;
             anyhow::ensure!(cloudy::auth::reset_2fa(&db, &username).await?, "no such account: {username}");
+            cloudy::audit::write(&db, "command line", "user_updated", &username, "2FA turned off").await;
             println!("two-factor sign-in is off for {username}");
             Ok(())
         }
         Command::ResetSignin { database_url } => {
             let db = sqlx::PgPool::connect(&database_url).await?;
             cloudy::signin::rescue(&db).await?;
+            cloudy::audit::write(&db, "command line", "signin_settings", "password_login", "on").await;
             println!("password sign-in is on");
             Ok(())
         }

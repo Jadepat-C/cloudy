@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     api::App,
-    access::{self, DOWNLOAD, Place, READ, WRITE, place},
+    access::{self, DOWNLOAD, Place, READ, SHARE, WRITE, place},
     auth::{Auth, User},
     error::{AppError, AppResult, bad, conflict, forbidden, not_found},
     library::Node,
@@ -120,9 +120,10 @@ pub async fn rename(State(app): State<App>, Auth(u): Auth, Json(r): Json<MoveReq
         let size = n.size + app.lib.descendants(&from.path).await?.iter().map(|c| c.size).sum::<i64>();
         access::fits(&app, &to.path, size as u64, None).await?;
     }
-    app.lib.rename(&from.path, &to.path).await?;
     if other_owner {
-        access::drop_shares(&app, &to.path).await?;
+        access::move_out(&app, &u, &from.path, &to.path).await?;
+    } else {
+        app.lib.rename(&from.path, &to.path).await?;
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -141,10 +142,17 @@ pub async fn trash_list(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
         if access::access(&app, &u, &t.path).await? & (READ | WRITE) == READ | WRITE {
             let shown = t.path.strip_prefix(&format!("{}/", u.username)).unwrap_or(&t.path);
             out.push(json!({ "id": t.id, "path": shown, "name": t.name, "is_dir": t.is_dir, "size": t.size,
-                             "deleted": t.deleted_at.timestamp_millis() }));
+                             "deleted": t.deleted_at.timestamp_millis(), "purge": may_purge(&app, &u, &t.path).await? }));
         }
     }
     Ok(Json(Value::Array(out)))
+}
+
+/// Destroying what is in a trash is for whoever the folder belongs to: its owner, or a team folder's managers. Others
+/// with edit access can only put things back.
+async fn may_purge(app: &App, u: &User, path: &str) -> AppResult<bool> {
+    let top = access::top_of(path);
+    Ok(top == u.username || (access::is_under(top, access::TEAM) && access::access(app, u, top).await? & SHARE != 0))
 }
 
 async fn own_trash(app: &App, u: &User, id: Uuid) -> AppResult<String> {
@@ -160,8 +168,12 @@ pub async fn restore(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>
 }
 
 pub async fn purge(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
-    own_trash(&app, &u, id).await?;
+    let path = own_trash(&app, &u, id).await?;
+    if !may_purge(&app, &u, &path).await? {
+        return Err(forbidden());
+    }
     app.lib.purge(id).await?;
+    crate::audit::log(&app.db, "trash_purged", &path, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 

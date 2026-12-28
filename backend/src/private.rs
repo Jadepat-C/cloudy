@@ -146,6 +146,7 @@ pub async fn set_keys(State(app): State<App>, Auth(u): Auth, headers: HeaderMap,
         .bind(&r.keys)
         .execute(&app.db)
         .await?;
+    crate::audit::log(&app.db, "private_passphrase_set", &u.username, if r.create { "folder created" } else { "changed" }).await;
     Ok(Json(json!({ "ok": true })))
 }
 

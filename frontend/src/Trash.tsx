@@ -34,9 +34,11 @@ export function Trash() {
             <button className="btn" onClick={() => run(api(`/trash/${t.id}/restore`, {}))}>
               Restore
             </button>
-            <button className="btn text-danger" onClick={() => destroy(t)}>
-              Delete for good
-            </button>
+            {t.purge && (
+              <button className="btn text-danger" onClick={() => destroy(t)}>
+                Delete for good
+              </button>
+            )}
           </li>
         ))}
       </ul>

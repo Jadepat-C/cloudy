@@ -327,6 +327,82 @@ impl Library {
         Ok(node)
     }
 
+    /// Like `commit`, but refuses a taken name.
+    async fn commit_absent(&self, tmp: &str, path: &str, modified_ms: i64) -> Result<()> {
+        let tmp = format!("{TMP}/{tmp}");
+        self.root.set_modified(&tmp, modified_ms)?;
+        let file = self.root.open_read(&tmp)?;
+        tokio::task::spawn_blocking(move || file.sync_all()).await.map_err(std::io::Error::other)??;
+        let _guard = self.lock.lock().await;
+        if self.root.stat(&disk(path)).is_ok() {
+            return Err(LibError::Exists);
+        }
+        let node = self.commit_locked(&tmp, path, true).await?;
+        record(&self.db, &node, "added", "").await;
+        Ok(())
+    }
+
+    /// A move that leaves the owner something to fall back on: a copy arrives at `to`, and the original, with its
+    /// versions, tags and shares, goes to the trash of where it was. For someone moving another's things away.
+    pub async fn hand_over(&self, from: &str, to: &str) -> Result<()> {
+        check_path(from)?;
+        check_path(to)?;
+        if private::is_private(from) || private::is_private(to) {
+            return Err(LibError::Private);
+        }
+        if to == from || to.starts_with(&format!("{from}/")) {
+            return Err(LibError::BadName);
+        }
+        let node = self.get(from).await?;
+        // refused here, a taken name is not something this made and may clean up
+        if self.root.stat(&disk(to)).is_ok() {
+            return Err(LibError::Exists);
+        }
+        if node.is_dir {
+            self.mkdir(to).await?;
+        }
+        if let Err(e) = self.copy_tree(&node, to).await {
+            // The original has not been touched. An unfinished folder, which only this call can have made, is set
+            // aside (not destroyed: someone may have put things in it meanwhile). A single file that failed left
+            // nothing, and whatever has that name now is someone else's.
+            if node.is_dir {
+                self.trash(to).await?;
+            }
+            return Err(e);
+        }
+        self.trash(from).await?;
+        Ok(())
+    }
+
+    /// Copies what is on disk, which may be more than the index has seen yet. A folder `to` must already exist.
+    async fn copy_tree(&self, node: &Node, to: &str) -> Result<()> {
+        let mut left = vec![(node.path.clone(), to.to_string(), self.root.stat(&disk(&node.path))?)];
+        while let Some((from, to, meta)) = left.pop() {
+            if meta.is_dir {
+                for (name, meta) in self.root.read_dir(&disk(&from))?.0 {
+                    let (from, to) = (format!("{from}/{name}"), format!("{to}/{name}"));
+                    if meta.is_dir {
+                        self.mkdir(&to).await?;
+                    }
+                    left.push((from, to, meta));
+                }
+            } else {
+                let id = Uuid::new_v4().to_string();
+                let (root, source, tmp) = (self.root.clone(), disk(&from), format!("{TMP}/{id}"));
+                let copied = tokio::task::spawn_blocking(move || root.copy_file(&source, &tmp)).await.map_err(std::io::Error::other)?;
+                let done = match copied {
+                    Ok(()) => self.commit_absent(&id, &to, meta.mtime_ns / 1_000_000).await,
+                    Err(e) => Err(e.into()),
+                };
+                if done.is_err() {
+                    let _ = self.root.remove_file(&format!("{TMP}/{id}"));
+                }
+                done?;
+            }
+        }
+        Ok(())
+    }
+
     /// Everything under a folder, folders before their contents.
     pub async fn descendants(&self, dir: &str) -> Result<Vec<Node>> {
         Ok(sqlx::query_as(

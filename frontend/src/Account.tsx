@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { AuditLog } from './AuditLog'
 import { api, errorText, fail, size, when, type Me } from './api'
 import { GoogleImport } from './GoogleImport'
 import { Roles } from './Roles'
@@ -12,6 +13,7 @@ const SECTIONS = [
   { id: 'apps', label: 'Devices and import', admin: false },
   { id: 'people', label: 'People', admin: true },
   { id: 'server', label: 'Server', admin: true },
+  { id: 'log', label: 'Activity log', admin: true },
 ]
 
 export function Account({ me, refresh, section, notice }: { me: Me; refresh: () => void; section: string; notice: string }) {
@@ -57,6 +59,7 @@ export function Account({ me, refresh, section, notice }: { me: Me; refresh: () 
             <Spaces />
           </>
         )}
+        {at === 'log' && <AuditLog />}
         {at === 'server' && (
           <>
             <SignInSettings />

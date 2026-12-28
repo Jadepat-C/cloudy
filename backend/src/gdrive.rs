@@ -120,6 +120,7 @@ pub async fn configure(State(app): State<App>, Auth(u): Auth, Json(r): Json<Clie
     if !r.client_secret.is_empty() || id.is_empty() {
         signin::put(&app.db, "google_client_secret", &crate::crypto::seal(&r.client_secret)).await?;
     }
+    crate::audit::log(&app.db, "google_client_set", "", "").await;
     Ok(Json(json!({ "ok": true })))
 }
 

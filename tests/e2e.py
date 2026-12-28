@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check against a real server on a throwaway database. Needs dev/compose.yaml up and `cargo build`.
 Usage: python3 tests/e2e.py [big-upload-size-in-MB]"""
-import urllib.parse, base64, hashlib, http.client, http.server, io, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, hmac, struct, zipfile
+import urllib.parse, base64, hashlib, http.client, http.server, io, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, hmac, struct, zipfile, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, ORIGIN, DB = 8091, "http://localhost:8091", "cloudy_e2e"
@@ -16,6 +16,12 @@ forgotten, live = {}, set()  # documents the server kept aside, and keys someone
 
 class Edited(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/healthcheck":
+            self.send_response(200)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"true")
+            return
         body = edited.get(self.path)
         self.send_response(200 if body is not None else 404)
         self.send_header("Content-Length", str(len(body or b"")))
@@ -23,6 +29,14 @@ class Edited(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body or b"")
     def do_POST(self):
         r = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/converter":
+            result = convert(r)
+            body = json.dumps(result).encode()
+            self.send_response(200 if result is not None else 504)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         key = r.get("key")
         if key: commanded.append(key)
         answer = {"error": 0}
@@ -36,6 +50,28 @@ class Edited(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def log_message(self, *a): pass
+
+converted, converter_down = [], []
+
+def page_png(width=200, height=280):
+    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\x00" + b"\x20\x60\xc0" * width for _ in range(height))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+def convert(r):
+    """Stands in for the document server's converter: fetches the file as it does, and draws a page."""
+    if converter_down: return {"error": -6}
+    body, _, signature = r.pop("token", "").rpartition(".")
+    expected = base64.urlsafe_b64encode(hmac.new(DS_SECRET.encode(), body.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+    if signature != expected: return {"error": -8}
+    s, data, _ = req("GET", r["url"].removeprefix(ORIGIN), headers=as_server({"url": r["url"]}), origin=None)
+    if s != 200: return {"error": -4}
+    converted.append((r["title"], r["key"]))
+    if r["title"].startswith("locked"): return {"error": -5}
+    # one that the server falls over on: an HTTP error, though it is otherwise well
+    if r["title"].startswith("heavy"): return None
+    edited["/out/" + r["key"]] = page_png()
+    return {"fileUrl": f"{DS}/out/{r['key']}", "endConvert": True}
 
 def mail_server(s):
     while True:
@@ -812,6 +848,14 @@ def sharing(alice):
           post(who["viewonly"], "/api/move", {"root": root, "from": "f.txt", "to_home": True, "to": "stolen"})[0] == 403)
     deleted = [t for t in get(who["editor"], "/api/trash")[1] if t["name"] == "rm-editor"]
     check("an editor finds and restores what they deleted", len(deleted) == 1 and post(who["editor"], f"/api/trash/{deleted[0]['id']}/restore")[0] == 200)
+    upload(alice, "proj/keep-me", b"mine")
+    post(who["editor"], "/api/trash", {"root": root, "path": "keep-me"})
+    seen = lambda cookie, name: next(t for t in get(cookie, "/api/trash")[1] if t["name"] == name)
+    for name in ["editor", "manager"]:
+        item = seen(who[name], "keep-me")
+        check(f"{name}: can't destroy what is in someone else's trash", not item["purge"] and post(who[name], f"/api/trash/{item['id']}", method="DELETE")[0] == 403)
+    item = seen(alice, "keep-me")
+    check("the owner can", item["purge"] and post(alice, f"/api/trash/{item['id']}", method="DELETE")[0] == 200)
     check("a viewer doesn't see that trash", get(who["viewer"], "/api/trash")[1] == [])
 
     # an upload that was allowed when it started
@@ -834,6 +878,16 @@ def sharing(alice):
     s, loc = create(who["viewer"], "photo.txt", 5, team["id"])
     check("members add to a team folder", send(who["viewer"], loc, 0, b"photo")[0] == 204 and open(f"{data}/files/Shared/Family/photo.txt", "rb").read() == b"photo")
     check("outsiders don't", get(who["stranger"], f"/api/files?root={team['id']}")[0] == 404)
+    # its own file and a passing manager: what follows counts the folder's size and who is in it
+    post(alice, f"/api/nodes/{team['id']}/shares", {"user": "manager", "perms": ROLES["manager"]})
+    s, loc = create(who["viewer"], "gone.txt", 4, team["id"])
+    send(who["viewer"], loc, 0, b"gone")
+    post(who["viewer"], "/api/trash", {"root": team["id"], "path": "gone.txt"})
+    item = next(t for t in get(who["viewer"], "/api/trash")[1] if t["name"] == "gone.txt")
+    check("a team folder's editor can't destroy its trash", not item["purge"] and post(who["viewer"], f"/api/trash/{item['id']}", method="DELETE")[0] == 403)
+    check("its manager can", post(who["manager"], f"/api/trash/{item['id']}", method="DELETE")[0] == 200)
+    grant = next(g for g in get(alice, f"/api/nodes/{team['id']}/shares")[1]["grants"] if g["user"] == "manager")
+    post(alice, f"/api/grants/{grant['id']}", method="DELETE")
 
     # moving to another owner drops the shares
     post(alice, "/api/folders", {"path": "handover"}); hid = node_id(alice, "", "handover")
@@ -872,6 +926,149 @@ def sharing(alice):
     check("upload link rejects paths", req("PUT", base + "/upload?name=..%2Fx", b"x")[0] == 400)
     for l in get(alice, f"/api/nodes/{root}/shares")[1]["links"]: post(alice, f"/api/links/{l['id']}", method="DELETE")
     check("a removed link is dead", get(None, base)[0] == 404)
+
+def hand_over(alice):
+    """Someone taking another's things into their own folder leaves the originals in the owner's trash."""
+    bob = person(alice, "taker")
+    post(alice, "/api/folders", {"path": "lent"}); post(alice, "/api/folders", {"path": "lent/tree"}); post(alice, "/api/folders", {"path": "lent/tree/deep"})
+    upload(alice, "lent/plan.txt", b"first"); upload(alice, "lent/plan.txt", b"second")
+    upload(alice, "lent/tree/deep/a.txt", b"deep one"); upload(alice, "lent/dav.txt", b"over dav")
+    upload(alice, "lent/mine.txt", b"one"); upload(alice, "lent/mine.txt", b"two")
+    lent, plan = node_id(alice, "", "lent"), node_id(alice, "lent", "plan.txt")
+    post(alice, f"/api/nodes/{lent}/shares", {"user": "taker", "perms": ["read", "download", "write"]})
+    post(alice, f"/api/nodes/{plan}/shares", {"user": "taker", "perms": ["read"]})
+    take = lambda name, to=None, **more: post(bob, "/api/move", {"root": lent, "from": name, "to_home": True, "to": to or name, **more})
+    trashed = lambda who: {t["name"]: t for t in get(who, "/api/trash")[1]}
+    home, mine = f"{data}/files/taker", f"{data}/files/alice/lent"
+    # on disk and perhaps not yet in the index
+    with open(f"{mine}/tree/just-written.txt", "w") as f: f.write("fresh")
+
+    upload(bob, "plan.txt", b"taken name")
+    before = sorted(trashed(alice))
+    check("a taken name is refused", take("plan.txt")[0] == 409)
+    check("and nothing is touched", open(f"{home}/plan.txt").read() == "taken name" and open(f"{mine}/plan.txt").read() == "second" and sorted(trashed(alice)) == before)
+    check("nor over a taken folder name", post(bob, "/api/folders", {"path": "full"})[0] == 200 and take("tree", "full")[0] == 409
+          and os.path.isdir(f"{home}/full") and os.path.exists(f"{mine}/tree/deep/a.txt"))
+    post(alice, "/api/admin/quota", {"top": "taker", "bytes": 12})
+    check("over the taker's limit leaves it where it is", take("plan.txt", "big.txt")[0] == 413 and os.path.exists(f"{mine}/plan.txt") and not os.path.exists(f"{home}/big.txt"))
+    post(alice, "/api/admin/quota", {"top": "taker", "bytes": None})
+
+    check("take a file", take("plan.txt", "taken.txt")[0] == 200 and open(f"{home}/taken.txt").read() == "second" and not os.path.exists(f"{mine}/plan.txt"))
+    check("the owner finds it in the trash", "plan.txt" in trashed(alice))
+    check("and is told", any(i["actor"] == "taker" and i["name"] == "plan.txt" for i in get(alice, "/api/notifications")[1]["items"]))
+    check("the copy has no history of its own", get(bob, f"/api/versions/{node_id(bob, '', 'taken.txt')}")[1] == [])
+    check("restoring it", post(alice, f"/api/trash/{trashed(alice)['plan.txt']['id']}/restore")[0] == 200 and open(f"{mine}/plan.txt").read() == "second")
+    check("brings back versions and shares", node_id(alice, "lent", "plan.txt") == plan and len(get(alice, f"/api/versions/{plan}")[1]) == 1
+          and [g["user"] for g in get(alice, f"/api/nodes/{plan}/shares")[1]["grants"]] == ["taker"])
+
+    check("take a folder", take("tree")[0] == 200 and open(f"{home}/tree/deep/a.txt").read() == "deep one" and not os.path.exists(f"{mine}/tree"))
+    check("with what the index had not seen", open(f"{home}/tree/just-written.txt").read() == "fresh")
+    check("and the owner can put it back", post(alice, f"/api/trash/{trashed(alice)['tree']['id']}/restore")[0] == 200 and open(f"{mine}/tree/deep/a.txt").read() == "deep one")
+
+    pw = post(bob, "/api/me/app-passwords", {"name": "t"})[1]["password"]
+    auth = {"Authorization": "Basic " + base64.b64encode(f"taker:{pw}".encode()).decode()}
+    status = req("MOVE", "/dav/Shared%20with%20me/lent/dav.txt", headers={**auth, "Destination": "/dav/dav.txt"}, origin=None)[0]
+    check(f"the same over WebDAV -> {status}", status == 201 and open(f"{home}/dav.txt").read() == "over dav" and "dav.txt" in trashed(alice))
+
+    kept = len(trashed(alice))
+    check("moving within the shared folder is just a move", post(bob, "/api/move", {"root": lent, "from": "mine.txt", "to": "renamed.txt"})[0] == 200 and len(trashed(alice)) == kept)
+    renamed = node_id(alice, "lent", "renamed.txt")
+    check("an owner taking their own file out keeps its history and leaves nothing behind",
+          post(alice, "/api/move", {"from": "lent/renamed.txt", "to_root": None, "to_home": True, "to": "back.txt"})[0] == 200
+          and node_id(alice, "", "back.txt") == renamed and len(get(alice, f"/api/versions/{renamed}")[1]) == 1 and len(trashed(alice)) == kept)
+
+def twice_at_once(alice):
+    """A repeated request (a retry, a double click) while the first is still copying destroys nothing."""
+    bob = person(alice, "doubler")
+    post(alice, "/api/folders", {"path": "raced"}); raced = node_id(alice, "", "raced")
+    post(alice, f"/api/nodes/{raced}/shares", {"user": "doubler", "perms": ["read", "download", "write"]})
+    wrong = []
+    for i in range(12):
+        name, body = f"r{i}.bin", os.urandom(2_000_000)
+        upload(alice, "raced/" + name, body)
+        answers = []
+        go = lambda: answers.append(post(bob, "/api/move", {"root": raced, "from": name, "to_home": True, "to": name})[0])
+        both = [threading.Thread(target=go) for _ in range(2)]
+        for t in both: t.start()
+        for t in both: t.join()
+        copy = f"{data}/files/doubler/{name}"
+        if not (200 in answers and os.path.exists(copy) and open(copy, "rb").read() == body
+                and len([t for t in get(alice, "/api/trash")[1] if t["name"] == name]) == 1):
+            wrong.append((i, answers))
+    check("two of the same move at once lose nothing", not wrong, str(wrong))
+
+def no_flood(alice):
+    before = len(get(alice, "/api/admin/audit?topic=failed")[1]["entries"])
+    for _ in range(5): req("GET", "/api/auth/sso/callback", origin=None)
+    check("a stranger calling the sign-on return address writes nothing", len(get(alice, "/api/admin/audit?topic=failed")[1]["entries"]) == before)
+
+def document_thumbnails(alice):
+    post(alice, "/api/folders", {"path": "drawn"})
+    for name in ["report.docx", "sums.xlsx", "locked.docx"]:
+        upload(alice, "drawn/" + name, docx(name))
+    entry = lambda name: next(n for n in listing(alice, "drawn") if n["name"] == name)
+    check("documents get a thumbnail", wait(lambda: entry("report.docx").get("thumb") and entry("sums.xlsx").get("thumb"), 60))
+    s, picture, h = req("GET", f"/api/thumb/{entry('report.docx')['id']}", cookie=alice)
+    check("which is a picture", s == 200 and picture[8:12] == b"WEBP")
+    tries = lambda: [k for t, k in converted if t == "locked.docx"]
+    check("one that can't be drawn is given up", wait(lambda: len(tries()) == 3, 60) and not wait(lambda: len(tries()) > 3, 4) and not entry("locked.docx").get("thumb"))
+    first = next(k for t, k in converted if t == "report.docx")
+    upload(alice, "drawn/report.docx", docx("changed"))
+    check("a changed document is drawn again, under a new key", wait(lambda: any(t == "report.docx" and k != first for t, k in converted), 60)
+          and first.startswith("cloudy-thumb-"))
+    upload(alice, "drawn/fine.docx", docx("fine"))
+    upload(alice, "drawn/heavy.xlsx", docx("heavy"))
+    with open(f"{data}/files/alice/drawn/sealed.docx", "wb") as f: f.write(docx("sealed"))
+    os.chmod(f"{data}/files/alice/drawn/sealed.docx", 0)
+    check("one the server fails on, or that can't be read, holds up no other", wait(lambda: entry("fine.docx").get("thumb"), 40))
+    check("and is given up", wait(lambda: len([1 for t, k in converted if t == "heavy.xlsx"]) == 3, 40))
+    os.chmod(f"{data}/files/alice/drawn/sealed.docx", 0o644)
+    converter_down.append(1)
+    upload(alice, "drawn/later.docx", docx("later"))
+    upload(alice, "drawn/words.txt", b"xylograph in a text file")
+    check("with the document server away, other work goes on", wait(lambda: any(f["name"] == "words.txt" for f in get(alice, "/api/search?q=xylograph")[1]), 60))
+    converter_down.clear()
+    check("and documents are drawn once it is back", wait(lambda: entry("later.docx").get("thumb"), 120))
+
+def audit_log(alice):
+    bob = person(alice, "audited")
+    log = lambda topic="", before="": get(alice, f"/api/admin/audit?topic={topic}&before={before}" if before else f"/api/admin/audit?topic={topic}")[1]
+    check("only administrators read the log", get(bob, "/api/admin/audit")[0] == 403 and req("GET", "/api/admin/audit")[0] == 401)
+    post(None, "/api/login", {"username": "audited", "password": "not-the-password-77"})
+    post(None, "/api/login", {"username": "typed-a-secret-here-88", "password": "x" * 10})
+    failed = log("failed")["entries"]
+    check("a failed sign-in is noted with its address", any(e["target"] == "audited" and e["ip"] == "127.0.0.1" for e in failed))
+    check("a name that is no account is not kept", any(e["target"] == "(no such account)" for e in failed))
+    secret = post(bob, "/api/me/app-passwords", {"name": "laptop"})[1]["password"]
+    req("MOVE", "/dav/x", headers={"Authorization": "Basic " + base64.b64encode(b"audited:wrong-app-password-99").decode(), "Destination": "/dav/y"}, origin=None)
+    post(alice, "/api/folders", {"path": "watched"}); watched = node_id(alice, "", "watched")
+    post(alice, f"/api/nodes/{watched}/shares", {"user": "audited", "perms": ["read"]})
+    link = post(alice, f"/api/nodes/{watched}/links", {"password": "link-password-55"})[1]["token"]
+    post(None, f"/api/public/{link}/unlock", {"password": "wrong-link-password-66"})
+    grant = get(alice, f"/api/nodes/{watched}/shares")[1]["grants"][0]
+    post(alice, f"/api/grants/{grant['id']}", method="DELETE")
+    token = post(alice, "/api/admin/invites")[1]["token"]
+    post(alice, "/api/groups", {"name": "seen", "members": ["audited"]})
+    post(alice, "/api/admin/users/audited", {"disabled": True})
+    post(alice, "/api/admin/quota", {"top": "audited", "bytes": 5000000})
+    rows = log()["entries"]
+    have = {(e["kind"], e["actor"], e["target"]) for e in rows}
+    for kind, actor, target in [("user_created", "alice", "audited"), ("sign_in", "audited", "audited"), ("app_password_created", "audited", "laptop"),
+                                ("sign_in_failed", "", "audited"), ("share_added", "alice", "alice/watched"), ("share_removed", "alice", "alice/watched"),
+                                ("link_created", "alice", "alice/watched"), ("link_password_failed", "", "alice/watched"), ("invite_created", "alice", ""),
+                                ("user_updated", "alice", "audited"), ("group_saved", "alice", "seen"), ("quota_set", "alice", "audited")]:
+        check(f"log: {kind}", (kind, actor, target) in have)
+    check("webdav failures are noted", any(e["detail"] == "WebDAV app password" for e in log("failed")["entries"]))
+    everything, page = [], log()
+    while True:
+        everything += page["entries"]
+        if not page["more"]: break
+        page = log(before=page["entries"][-1]["id"])
+    text = json.dumps(everything)
+    leaked = [w for w in [secret, token, link, "password-audited", "not-the-password-77", "typed-a-secret-here-88", "wrong-app-password-99",
+                          "link-password-55", "wrong-link-password-66", "password-1"] if w in text]
+    check("no password, token or link is in the log", not leaked, str(leaked))
+    check("pages don't repeat", len({e["id"] for e in everything}) == len(everything))
 
 def webdav(alice):
     pw = post(alice, "/api/me/app-passwords", {"name": "test"})[1]["password"]
@@ -1050,8 +1247,13 @@ try:
     os.chmod(f"{data}/files/alice/locked", 0o755)
 
     sharing(alice)
+    hand_over(alice)
+    audit_log(alice)
+    twice_at_once(alice)
+    no_flood(alice)
     webdav(alice)
     office_and_news(alice)
+    document_thumbnails(alice)
     def restart():
         global server
         server.kill(); server.wait(); server = start(data)

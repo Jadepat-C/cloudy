@@ -467,6 +467,11 @@ pub async fn callback(State(app): State<App>, jar: CookieJar, Query(q): Query<Ca
                     "sso_failed"
                 }
             };
+            // "expired" is what anyone calling this address out of the blue gets: writing those down would let a
+            // stranger fill the log. Later failures need a sign-in that was started, which is rate limited.
+            if !matches!(code, "cancelled" | "expired") {
+                crate::audit::write(&app.db, "", "sign_in_failed", "", &format!("single sign-on: {code}")).await;
+            }
             (used, back(code)).into_response()
         }
     }
@@ -503,7 +508,11 @@ async fn finish(app: &App, cookie: Option<String>, q: Callback) -> AppResult<Opt
         match known {
             Some((other,)) if other != me => return Err(conflict("linked_elsewhere")),
             Some(_) => {}
-            None => connect(app, me, &p, &c).await?,
+            None => {
+                connect(app, me, &p, &c).await?;
+                let name = auth::user_by_id(app, me).await?.map(|u| u.username).unwrap_or_default();
+                crate::audit::write(&app.db, &name, "sso_linked", &name, &p.label).await;
+            }
         }
         return Ok(None);
     }
@@ -514,7 +523,7 @@ async fn finish(app: &App, cookie: Option<String>, q: Callback) -> AppResult<Opt
         }
         None => create(app, &p, &c, flow.invite).await?,
     };
-    Ok(Some(auth::start_session(app, id).await?))
+    Ok(Some(auth::start_session(app, id, "single sign-on").await?))
 }
 
 async fn connect(app: &App, user: Uuid, p: &Provider, c: &Claims) -> AppResult<()> {
@@ -599,6 +608,7 @@ pub async fn unlink(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>)
     }
     signin::still_reachable(&app.db, &mut tx, u.id).await?;
     tx.commit().await?;
+    crate::audit::log(&app.db, "sso_unlinked", &u.username, "").await;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -666,7 +676,10 @@ pub async fn add(State(app): State<App>, Auth(u): Auth, Json(r): Json<ProviderRe
         return Err(bad("bad_request"));
     }
     all.push(provider_from(r, random_token()[..12].to_string(), None).await?);
-    save(&app, all).await
+    let label = all.last().map(|p| p.label.clone()).unwrap_or_default();
+    let saved = save(&app, all).await?;
+    crate::audit::log(&app.db, "sso_provider_saved", &label, "added").await;
+    Ok(saved)
 }
 
 pub async fn change(State(app): State<App>, Auth(u): Auth, Path(id): Path<String>, Json(r): Json<ProviderReq>) -> AppResult<Json<Value>> {
@@ -674,14 +687,20 @@ pub async fn change(State(app): State<App>, Auth(u): Auth, Path(id): Path<String
     let mut all = load(&app.db).await?;
     let i = all.iter().position(|p| p.id == id).ok_or_else(not_found)?;
     all[i] = provider_from(r, id, Some(&all[i])).await?;
-    save(&app, all).await
+    let label = all[i].label.clone();
+    let saved = save(&app, all).await?;
+    crate::audit::log(&app.db, "sso_provider_saved", &label, "changed").await;
+    Ok(saved)
 }
 
 pub async fn remove(State(app): State<App>, Auth(u): Auth, Path(id): Path<String>) -> AppResult<Json<Value>> {
     admin(&u)?;
     let mut all = load(&app.db).await?;
+    let label = all.iter().find(|p| p.id == id).map(|p| p.label.clone()).unwrap_or_default();
     all.retain(|p| p.id != id);
-    save(&app, all).await
+    let saved = save(&app, all).await?;
+    crate::audit::log(&app.db, "sso_provider_removed", &label, "").await;
+    Ok(saved)
 }
 
 #[cfg(test)]

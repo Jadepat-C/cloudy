@@ -198,6 +198,7 @@ async fn sign_in(app: &App, peer: SocketAddr, headers: &HeaderMap) -> AppResult<
     .await?;
     let Some((password_id, id, username, is_admin, totp_on)) = row else {
         app.limiter.hit(&ip, throttle::LOGIN_IP);
+        crate::audit::failed(&app.db, &name, "WebDAV app password").await;
         return Ok(None);
     };
     sqlx::query("UPDATE app_passwords SET last_used = now() WHERE id = $1 AND (last_used IS NULL OR last_used < now() - interval '1 hour')")
@@ -537,11 +538,10 @@ async fn transfer(app: &App, u: &User, segs: &[String], headers: &HeaderMap, is_
             if other.is_some() {
                 app.lib.trash(&to).await?;
             }
-            if is_move {
+            if is_move && other_owner {
+                access::move_out(app, u, &from, &to).await?;
+            } else if is_move {
                 app.lib.rename(&from, &to).await?;
-                if other_owner {
-                    access::drop_shares(app, &to).await?;
-                }
             } else if source.is_dir {
                 app.lib.mkdir(&to).await?;
                 for n in app.lib.descendants(&from).await? {

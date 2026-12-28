@@ -176,6 +176,19 @@ pub async fn fits(app: &App, path: &str, bytes: u64, except: Option<Uuid>) -> Ap
     Ok(())
 }
 
+/// Moves something into another owner's folder. An owner's own things are simply moved, and lose their shares and
+/// links; anyone else leaves the original in the owner's trash and gets a copy.
+pub async fn move_out(app: &App, u: &User, from: &str, to: &str) -> AppResult<()> {
+    if is_under(from, &u.username) {
+        app.lib.rename(from, to).await?;
+        return drop_shares(app, to).await;
+    }
+    // copying can take far longer than a rename: a closed tab must not leave it half done
+    let (lib, from, to) = (app.lib.clone(), from.to_string(), to.to_string());
+    crate::activity::detached(async move { lib.hand_over(&from, &to).await }).await.map_err(anyhow::Error::from)??;
+    Ok(())
+}
+
 /// Something moved to another owner takes no shares or links with it.
 pub async fn drop_shares(app: &App, path: &str) -> AppResult<()> {
     for sql in [

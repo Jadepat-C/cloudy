@@ -89,13 +89,14 @@ pub async fn unlock(
     headers: HeaderMap,
     Json(r): Json<Unlock>,
 ) -> AppResult<Response> {
-    let (link, _) = find(&app, &token).await?;
+    let (link, node) = find(&app, &token).await?;
     let ip = throttle::ip_key("link", throttle::client_ip(peer, &headers, app.cfg.trust_proxy));
     let key = format!("link:{}", link.id);
     app.limiter.check(&ip, throttle::LOGIN_IP)?;
     app.limiter.check(&key, throttle::LINK)?;
     let Some(hash) = link.password_hash.clone() else { return Err(bad("bad_request")) };
     if !verify_password(r.password, hash).await? {
+        crate::audit::write(&app.db, "", "link_password_failed", &node.path, "").await;
         app.limiter.hit(&ip, throttle::LOGIN_IP);
         app.limiter.hit(&key, throttle::LINK);
         return Err(unauthorized("wrong_password"));

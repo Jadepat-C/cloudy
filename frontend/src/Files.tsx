@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp, Download, Eye, FileSpreadsheet, FileText, FolderInput, FolderOpen, FolderPlus, FolderUp, Info, Lock, Pencil, Plus, Presentation, Share2, Star, StarOff, Trash2, Upload, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, contentUrl, day, errorText, fail, features, fileKind, hashFor, opensInEditor, join, query, size, when, type Listing, type Node, type Version } from './api'
+import { api, contentUrl, day, errorText, fail, features, fileKind, hashFor, opensInEditor, isOffice, join, query, size, when, type Listing, type Node, type Version } from './api'
 import { FileMark } from './FileMark'
 import { Activity } from './History'
 import { FolderPicker } from './Picker'
@@ -94,7 +94,8 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
   const rows = useVirtualizer({ count: nodes.length, getScrollElement: () => scroller.current, estimateSize: () => 52, overscan: 10 })
   const can = (p: 'write' | 'download' | 'share') => listing?.perms.includes(p) ?? false
   const preview = (n: Node) => setOpen({ ...n, root, download: can('download') })
-  const viewable = (n: Node) => !n.is_dir && (n.thumb || (can('download') && !!fileKind(n.name)))
+  // a document's thumbnail is for the list only: there is no viewing it here
+  const viewable = (n: Node) => !n.is_dir && ((n.thumb && !isOffice(n.name)) || (can('download') && !!fileKind(n.name)))
 
   async function newFolder() {
     const name = (await ask('New folder', { label: 'Folder name', action: 'Create' }))?.trim()
@@ -319,7 +320,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
         </div>
       </div>
 
-      {open && <Viewer file={open} around={nodes.filter((n) => !n.is_dir && (n.thumb || fileKind(n.name))).map((n) => ({ ...n, root, download: can('download') }))} onClose={() => setOpen(null)} />}
+      {open && <Viewer file={open} around={nodes.filter((n) => !n.is_dir && ((n.thumb && !isOffice(n.name)) || fileKind(n.name))).map((n) => ({ ...n, root, download: can('download') }))} onClose={() => setOpen(null)} />}
       {panel?.view === 'share' && <Sharing node={panel.node} onClose={() => setPanel(null)} />}
       {panel?.view === 'details' && <Details key={panel.node.id} node={panel.node} can={can} onClose={() => setPanel(null)} onChanged={load} />}
       {moving && (

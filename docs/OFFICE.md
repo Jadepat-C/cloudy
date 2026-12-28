@@ -3,6 +3,9 @@
 Optional. It uses [OnlyOffice Document Server](https://www.onlyoffice.com/) for `.docx`, `.xlsx` and `.pptx`, with live
 cursors, comments, mentions and track changes. Other office formats and PDF open read-only.
 
+It also draws the thumbnails of office files. That means every new or changed document is opened by the document server
+in the background, not only the ones people open.
+
 ## With the bundled server
 Answer the question in `deploy/setup.sh`, or add to `deploy/.env`:
 

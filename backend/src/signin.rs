@@ -110,6 +110,7 @@ pub async fn set(State(app): State<App>, Auth(u): Auth, Json(c): Json<Change>) -
     for (key, value) in [("password_login", c.password), ("passkey_login", c.passkeys), ("totp", c.totp), ("invites", c.invites), ("open_signup", c.open_signup)] {
         if let Some(v) = value {
             put(&app.db, key, &v.to_string()).await?;
+            crate::audit::log(&app.db, "signin_settings", key, if v { "on" } else { "off" }).await;
         }
     }
     Ok(Json(json!({ "ok": true })))
