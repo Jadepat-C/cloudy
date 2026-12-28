@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Image as ImageIcon, SearchX } from 'lucide-react'
-import { api, day, errorText, hashFor, opensInEditor, size, thumbUrl, type Found } from './api'
+import { SearchX } from 'lucide-react'
+import { api, day, errorText, hashFor, opensInEditor, size, type Found } from './api'
 import { FileMark } from './FileMark'
 import { Empty, Page } from './ui'
 import { Viewer, type Seen } from './Viewer'
@@ -59,49 +59,6 @@ export function Search({ text }: { text: string }) {
         ))}
       </ul>
       {open && <Viewer file={open} onClose={() => setOpen(null)} />}
-    </Page>
-  )
-}
-
-const PAGE = 120
-
-export function Photos() {
-  const [photos, setPhotos] = useState<Found[] | null>(null)
-  const [more, setMore] = useState(false)
-  const [error, setError] = useState('')
-  const [open, setOpen] = useState<Seen | null>(null)
-  const load = (offset: number) =>
-    api<Found[]>(`/photos?offset=${offset}`).then(
-      (page) => {
-        setPhotos((old) => (offset ? [...(old ?? []), ...page] : page))
-        setMore(page.length === PAGE)
-      },
-      (e) => setError(errorText(e)),
-    )
-  useEffect(() => void load(0), [])
-  return (
-    <Page title="Photos">
-      {error && <p className="p-4 text-sm text-danger">{error}</p>}
-      {photos?.length === 0 && (
-        <Empty icon={ImageIcon} title="No pictures or videos yet.">
-          Upload some to any folder and they show up here, newest first.
-        </Empty>
-      )}
-      <div className="grid grid-cols-3 gap-1 p-2 sm:grid-cols-4 lg:grid-cols-6">
-        {photos?.map((p) => (
-          <button key={p.id} className="aspect-square cursor-pointer overflow-hidden rounded-md bg-lane" title={p.name} onClick={() => setOpen(p)}>
-            <img className="h-full w-full object-cover" src={thumbUrl(p)} alt={p.name} loading="lazy" />
-          </button>
-        ))}
-      </div>
-      {more && (
-        <div className="p-3 text-center">
-          <button className="btn" onClick={() => load(photos?.length ?? 0)}>
-            Load more
-          </button>
-        </div>
-      )}
-      {open && <Viewer file={open} around={photos ?? []} onClose={() => setOpen(null)} />}
     </Page>
   )
 }

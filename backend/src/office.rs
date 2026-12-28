@@ -170,29 +170,69 @@ pub async fn open(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>)
     let n = app.lib.by_id(node).await?;
     let have = access::require(&app, &u, &n.path, READ).await?;
     let ext = extension(&n.name);
-    let (document_type, editable) = kind(&ext).filter(|_| !n.is_dir).ok_or_else(|| bad("not_a_document"))?;
+    let (_, editable) = kind(&ext).filter(|_| !n.is_dir).ok_or_else(|| bad("not_a_document"))?;
     let write = editable && have & WRITE != 0;
     let comment = editable && (write || have & COMMENT != 0);
+    let who = Who { user: Some(u.id), link: None, id: u.id.to_string(), name: u.username.clone() };
+    config(&app, office, &n, who, Rights { write, comment, download: have & DOWNLOAD != 0 }).await
+}
+
+/// The same for a visitor of a public link: no account, and no name but "Guest".
+pub async fn guest(app: &App, n: &Node, link: Uuid, write: bool, download: bool) -> AppResult<Json<Value>> {
+    let office = office(app)?;
+    let ext = extension(&n.name);
+    let (_, editable) = kind(&ext).filter(|_| !n.is_dir).ok_or_else(|| bad("not_a_document"))?;
+    let write = editable && write;
+    let who = Who { user: None, link: Some(link), id: format!("guest-{}", Uuid::new_v4().simple()), name: "Guest".into() };
+    config(app, office, n, who, Rights { write, comment: write, download }).await
+}
+
+/// Who is opening a document: someone with an account, or a visitor of a link.
+struct Who {
+    user: Option<Uuid>,
+    link: Option<Uuid>,
+    id: String,
+    name: String,
+}
+
+struct Rights {
+    write: bool,
+    comment: bool,
+    download: bool,
+}
+
+async fn config(app: &App, office: &Office, n: &Node, who: Who, may: Rights) -> AppResult<Json<Value>> {
+    let Rights { write, comment, download } = may;
+    let node = n.id;
+    let ext = extension(&n.name);
+    let (document_type, _) = kind(&ext).ok_or_else(|| bad("not_a_document"))?;
+    let editors: Vec<Uuid> = who.user.into_iter().collect();
+    let links: Vec<Uuid> = who.link.into_iter().collect();
     let key = if comment {
         let _one_at_a_time = office.saving.lock().await;
-        match current_session(&app, &n).await? {
+        match current_session(app, n).await? {
             Some(key) => {
-                sqlx::query("UPDATE office_sessions SET editors = array_append(array_remove(editors, $2), $2) WHERE key = $1")
-                    .bind(&key)
-                    .bind(u.id)
-                    .execute(&app.db)
-                    .await?;
+                sqlx::query(
+                    "UPDATE office_sessions SET editors = ARRAY(SELECT unnest(editors || $2) GROUP BY 1),
+                                                link_ids = ARRAY(SELECT unnest(link_ids || $3) GROUP BY 1) WHERE key = $1",
+                )
+                .bind(&key)
+                .bind(&editors)
+                .bind(&links)
+                .execute(&app.db)
+                .await?;
                 key
             }
             None => {
                 let key = Uuid::new_v4().simple().to_string();
-                sqlx::query("INSERT INTO office_sessions (key, node_id, path, mtime_ns, size, editors) VALUES ($1, $2, $3, $4, $5, $6)")
+                sqlx::query("INSERT INTO office_sessions (key, node_id, path, mtime_ns, size, editors, link_ids) VALUES ($1, $2, $3, $4, $5, $6, $7)")
                     .bind(&key)
                     .bind(n.id)
                     .bind(&n.path)
                     .bind(n.mtime_ns)
                     .bind(n.size)
-                    .bind(vec![u.id])
+                    .bind(&editors)
+                    .bind(&links)
                     .execute(&app.db)
                     .await?;
                 key
@@ -200,9 +240,8 @@ pub async fn open(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>)
         }
     } else {
         // watching: join a running session, else a key that changes with the content
-        current_session(&app, &n).await?.unwrap_or_else(|| format!("v-{}-{}-{}", n.id.simple(), n.mtime_ns, n.size))
+        current_session(app, n).await?.unwrap_or_else(|| format!("v-{}-{}-{}", n.id.simple(), n.mtime_ns, n.size))
     };
-    let download = have & DOWNLOAD != 0;
     let proof = hex::encode(office.mac(&format!("file:{node}")).finalize().into_bytes());
     let mut config = json!({
         "documentType": document_type,
@@ -219,7 +258,7 @@ pub async fn open(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>)
         "editorConfig": {
             "mode": if comment { "edit" } else { "view" },
             "callbackUrl": format!("{}/office/callback/{key}", office.cloudy),
-            "user": { "id": u.id, "name": u.username },
+            "user": { "id": who.id, "name": who.name },
             "lang": "en",
             "customization": { "forcesave": true, "compactHeader": true },
         },
@@ -293,6 +332,17 @@ struct Session {
     size: i64,
     versioned: bool,
     editors: Vec<Uuid>,
+    link_ids: Vec<Uuid>,
+}
+
+/// The owner of a path's top folder, or an admin for a team folder.
+async fn keeper(app: &App, path: &str) -> AppResult<User> {
+    let row: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE NOT disabled AND (username = $1 OR is_admin) ORDER BY username = $1 DESC, id LIMIT 1")
+        .bind(top_of(path))
+        .fetch_optional(&app.db)
+        .await?;
+    let id = row.ok_or_else(not_found)?.0;
+    person(app, id).await?.ok_or_else(not_found)
 }
 
 async fn person(app: &App, id: Uuid) -> AppResult<Option<User>> {
@@ -303,7 +353,7 @@ async fn person(app: &App, id: Uuid) -> AppResult<Option<User>> {
 }
 
 async fn save(app: &App, office: &Office, key: &str, data: &Value, last: bool) -> AppResult<()> {
-    let session: Session = sqlx::query_as("SELECT node_id, path, mtime_ns, size, versioned, editors FROM office_sessions WHERE key = $1")
+    let session: Session = sqlx::query_as("SELECT node_id, path, mtime_ns, size, versioned, editors, link_ids FROM office_sessions WHERE key = $1")
         .bind(key)
         .fetch_optional(&app.db)
         .await?
@@ -332,8 +382,26 @@ async fn save(app: &App, office: &Office, key: &str, data: &Value, last: bool) -
             break;
         }
     }
-    let author = allowed.or(people.first()).ok_or_else(not_found)?;
-    activity::set_actor(Some(author.id), &author.username);
+    // a visitor of a link has no account: their changes count while the link still lets them change the file
+    let mut through_link = None;
+    if allowed.is_none() {
+        for id in &session.link_ids {
+            through_link = crate::public::still_edits(app, *id, &path).await?;
+            if through_link.is_some() {
+                break;
+            }
+        }
+    }
+    let may_save = allowed.is_some() || through_link.is_some();
+    // with nobody left who may, the work is kept for whoever the folder belongs to
+    let author = match allowed.or(through_link.as_ref()).or(people.first()).cloned() {
+        Some(u) => u,
+        None => keeper(app, &path).await?,
+    };
+    match &through_link {
+        Some(_) => activity::set_actor(None, "public link"),
+        None => activity::set_actor(Some(author.id), &author.username),
+    }
 
     let url = data["url"].as_str().unwrap_or_default();
     let url = office.reachable(url).ok_or_else(forbidden)?;
@@ -341,7 +409,7 @@ async fn save(app: &App, office: &Office, key: &str, data: &Value, last: bool) -
     let tmp = format!("{TMP}/{id}");
     let result = async {
         download(app, office, &url, &tmp, &extension(&path)).await?;
-        if allowed.is_none() {
+        if !may_save {
             // nobody who worked on it may still change it: keep their work in their own folder
             let name = path.rsplit('/').next().unwrap_or("document");
             return Ok(app.lib.commit_copy(&id, &format!("{}/{name}", author.username), "recovered").await?);

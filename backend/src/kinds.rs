@@ -54,6 +54,10 @@ pub fn with_text() -> Vec<String> {
     all(&[Kind::Image, Kind::Pdf, Kind::Office, Kind::Text])
 }
 /// Extensions shown under Photos.
-pub fn media() -> Vec<String> {
-    all(&[Kind::Image, Kind::Raw, Kind::Video])
+pub fn pictures() -> Vec<String> {
+    all(&[Kind::Image, Kind::Raw])
+}
+/// Extensions shown under Videos.
+pub fn videos() -> Vec<String> {
+    all(&[Kind::Video])
 }

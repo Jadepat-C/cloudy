@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::{
     access::{self, READ, SHARE, TEAM, to_bits, to_names, top_of},
     activity, inbox,
+    public,
     api::App,
     auth::{Auth, User, hash_password, random_token, token_hash},
     error::{AppResult, bad, conflict, forbidden, not_found},
@@ -117,15 +118,15 @@ pub async fn grants(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid
     .bind(node)
     .fetch_all(&app.db)
     .await?;
-    let links: Vec<(Uuid, bool, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT id, upload_only, password_hash IS NOT NULL, expires_at FROM links WHERE node_id = $1 ORDER BY created_at",
+    let links: Vec<(Uuid, String, String, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT id, access, name, password_hash IS NOT NULL, expires_at FROM links WHERE node_id = $1 ORDER BY created_at",
     )
     .bind(node)
     .fetch_all(&app.db)
     .await?;
     Ok(Json(json!({
         "grants": rows.into_iter().map(|(id, user, group, perms, role)| json!({ "id": id, "user": user, "group": group, "perms": perms, "role": role })).collect::<Vec<_>>(),
-        "links": links.into_iter().map(|(id, upload_only, password, expires)| json!({ "id": id, "upload_only": upload_only, "password": password, "expires": expires.map(|e| e.timestamp_millis()) })).collect::<Vec<_>>(),
+        "links": links.into_iter().map(|(id, access, name, password, expires)| json!({ "id": id, "access": access, "name": name, "password": password, "expires": expires.map(|e| e.timestamp_millis()) })).collect::<Vec<_>>(),
     })))
 }
 
@@ -232,44 +233,77 @@ pub async fn remove_grant(State(app): State<App>, Auth(u): Auth, Path(id): Path<
 
 #[derive(Deserialize)]
 pub struct LinkReq {
+    #[serde(default = "download")]
+    access: String,
+    /// for the owner's list; visitors don't see it
     #[serde(default)]
-    upload_only: bool,
+    name: String,
     #[serde(default)]
     password: String,
     days: Option<i32>,
 }
 
-pub async fn add_link(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Json(r): Json<LinkReq>) -> AppResult<Json<Value>> {
-    // a link lets anyone download (or add), so making one needs those rights too
-    let need = SHARE | if r.upload_only { access::WRITE } else { access::DOWNLOAD };
-    let n = access::node(&app, &u, node, need).await?;
+fn download() -> String {
+    "download".into()
+}
+
+/// The item, if this person may offer it through a link of this level: handing something out takes having it.
+async fn linkable(app: &App, u: &User, node: Uuid, level: &str) -> AppResult<Node> {
+    if !public::LEVELS.contains(&level) {
+        return Err(bad("bad_request"));
+    }
+    let n = access::node(app, u, node, SHARE | public::rights(level)).await?;
     if n.path == u.username || crate::private::is_private(&n.path) {
         return Err(bad("cant_share_this"));
     }
-    if r.upload_only && !n.is_dir {
+    let document = n.name.rsplit_once('.').is_some_and(|(_, e)| ["docx", "xlsx", "pptx"].contains(&e.to_ascii_lowercase().as_str()));
+    // adding needs a folder; of single files only documents can be changed in the browser
+    if !n.is_dir && (level == "upload" || level == "contribute" || (level == "edit" && !document)) {
         return Err(bad("not_a_folder"));
     }
-    if r.days.is_some_and(|d| !(1..=3650).contains(&d)) {
+    Ok(n)
+}
+
+pub async fn add_link(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Json(r): Json<LinkReq>) -> AppResult<Json<Value>> {
+    let n = linkable(&app, &u, node, &r.access).await?;
+    let name = r.name.trim();
+    if name.chars().count() > 100 || r.days.is_some_and(|d| !(1..=3650).contains(&d)) {
         return Err(bad("bad_request"));
     }
     let password = if r.password.is_empty() { None } else { Some(hash_password(r.password).await?) };
     let token = random_token();
     sqlx::query(
-        "INSERT INTO links (id, token_hash, node_id, created_by, upload_only, password_hash, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(days => $7))",
+        "INSERT INTO links (id, token_hash, node_id, created_by, access, name, password_hash, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(days => $8))",
     )
     .bind(Uuid::now_v7())
     .bind(token_hash(&token))
     .bind(node)
     .bind(u.id)
-    .bind(r.upload_only)
+    .bind(&r.access)
+    .bind(name)
     .bind(password)
     .bind(r.days)
     .execute(&app.db)
     .await?;
     activity::record(&app.db, &n, "link_created", "").await;
-    crate::audit::log(&app.db, "link_created", &n.path, if r.upload_only { "upload only" } else { "download" }).await;
+    crate::audit::log(&app.db, "link_created", &n.path, &r.access).await;
     Ok(Json(json!({ "token": token })))
+}
+
+#[derive(Deserialize)]
+pub struct LinkChange {
+    access: String,
+}
+
+/// Changes what an existing link allows. Its address, password and end date stay.
+pub async fn change_link(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>, Json(r): Json<LinkChange>) -> AppResult<Json<Value>> {
+    let (node,): (Uuid,) = sqlx::query_as("SELECT node_id FROM links WHERE id = $1").bind(id).fetch_optional(&app.db).await?.ok_or_else(not_found)?;
+    let n = linkable(&app, &u, node, &r.access).await?;
+    // it now rests on the rights of the person who set this level
+    sqlx::query("UPDATE links SET access = $2, created_by = $3 WHERE id = $1").bind(id).bind(&r.access).bind(u.id).execute(&app.db).await?;
+    crate::audit::log(&app.db, "link_changed", &n.path, &r.access).await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn remove_link(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {

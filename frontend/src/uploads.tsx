@@ -86,8 +86,10 @@ export function addUploads(files: Picked[], root: string | null, dir: string) {
       },
       onError: (e) => {
         release()
-        const status = (e as tus.DetailedError).originalResponse?.getStatus()
-        const text = status === 413 ? 'Not enough space.' : status === 403 ? 'No permission.' : status === 409 ? 'A folder has that name.' : 'Upload failed.'
+        const response = (e as tus.DetailedError).originalResponse
+        const status = response?.getStatus()
+        const locked = response?.getBody().includes('view_only')
+        const text = locked ? 'That place is view only.' : status === 413 ? 'Not enough space.' : status === 403 ? 'No permission.' : status === 409 ? 'A folder has that name.' : 'Upload failed.'
         patch(key, { error: text })
       },
     })

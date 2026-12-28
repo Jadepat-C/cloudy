@@ -1,4 +1,4 @@
-import { Bell, ChevronDown, Clock, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, Star, Tag, Trash2, UserCog, Users, type LucideIcon } from 'lucide-react'
+import { Bell, ChevronDown, Clock, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, Star, Tag, Trash2, UserCog, Users, type LucideIcon, Video } from 'lucide-react'
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Account } from './Account'
@@ -12,7 +12,8 @@ import { FolderTree } from './FolderTree'
 import { MenuEntry, useMenuOrder } from './menu'
 import { Notes } from './Notes'
 import { lockPrivate, Private } from './Private'
-import { Photos, Search } from './Find'
+import { Search } from './Find'
+import { Gallery } from './Gallery'
 import './index.css'
 import { stopUploads, UploadTray } from './uploads'
 import { Menu, Messages, tell } from './ui'
@@ -48,6 +49,7 @@ const PLACES: Place[] = [
   { name: 'recent', label: 'Recent', icon: Clock },
   { name: 'shared', label: 'Shared', icon: Users, also: ['s'] },
   { name: 'photos', label: 'Photos', icon: Image },
+  { name: 'videos', label: 'Videos', icon: Video },
   { name: 'notes', label: 'Notes', icon: NotebookPen },
   { name: 'favourites', label: 'Favourites', icon: Star },
   { name: 'tags', label: 'Tags', icon: Tag, also: ['tag'] },
@@ -111,6 +113,8 @@ function App() {
   }, [state, count, page])
   const read = useCallback(() => setUnread(0), [])
   const top = useDrop(null, '', 'My files')
+  const photos = useDrop(null, 'Photos', 'Photos')
+  const videos = useDrop(null, 'Videos', 'Videos')
   const bin = useDropItems((root, nodes) => {
     // the folder being looked at may be the one that goes
     for (const n of nodes) {
@@ -188,7 +192,7 @@ function App() {
         <nav className="hidden w-56 shrink-0 flex-col gap-0.5 overflow-y-auto p-3 md:flex" aria-label="Places">
           {places.map((p) => {
             const link = <PlaceLink place={p} on={here(p)} className={`flex shrink-0 items-center gap-3 rounded-md px-3 py-2 text-sm ${here(p) ? 'bg-paper font-semibold text-accent shadow' : 'hover:bg-paper/60'}`} />
-            const drop = p.name === 'files' ? top : p.name === 'trash' ? bin : p.name === 'favourites' ? star : null
+            const drop = p.name === 'files' ? top : p.name === 'photos' ? photos : p.name === 'videos' ? videos : p.name === 'trash' ? bin : p.name === 'favourites' ? star : null
             return (
               <Fragment key={p.name}>
                 <MenuEntry name={p.name} names={places.map((x) => x.name)} place={place} drop={drop}>
@@ -211,8 +215,8 @@ function App() {
         <Private me={me} />
       ) : page === 'notes' ? (
         <Notes id={rest[0] ?? ''} />
-      ) : page === 'photos' ? (
-        <Photos />
+      ) : page === 'photos' || page === 'videos' ? (
+        <Gallery key={page} kind={page} />
       ) : page === 'search' ? (
         <Search text={rest.join('/')} />
       ) : page === 'inbox' ? (

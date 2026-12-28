@@ -31,7 +31,8 @@ function load(src: string) {
 }
 
 /** A document in the OnlyOffice editor, filling the window. */
-export function Editor({ node }: { node: string }) {
+/** `link` is the address that opens it for a visitor of a public link, who has no account to mention anyone with. */
+export function Editor({ node, link, onBack }: { node?: string; link?: string; onBack?: () => void }) {
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   useEffect(() => {
@@ -40,7 +41,7 @@ export function Editor({ node }: { node: string }) {
     // the editor replaces the element it is given, so it gets one React doesn't manage
     const host = document.getElementById('editor-host')!
     ;(async () => {
-      const opened = await api<Opened>(`/office/${node}`)
+      const opened = await api<Opened>(link ?? `/office/${node}`)
       if (gone) return
       setName(opened.name)
       document.title = `${opened.name} – Cloudy`
@@ -51,7 +52,7 @@ export function Editor({ node }: { node: string }) {
       const el = document.createElement('div')
       el.id = 'editor'
       host.replaceChildren(el)
-      const commenting = (opened.config.editorConfig as { mode: string }).mode === 'edit'
+      const commenting = !link && (opened.config.editorConfig as { mode: string }).mode === 'edit'
       editor = new window.DocsAPI.DocEditor('editor', {
         ...opened.config,
         width: '100%',
@@ -71,12 +72,12 @@ export function Editor({ node }: { node: string }) {
       host.replaceChildren()
       document.title = 'Cloudy'
     }
-  }, [node])
+  }, [node, link])
 
   return (
     <div className="flex h-dvh flex-col">
       <div className="flex items-center gap-3 border-b border-line bg-paper px-3 py-1.5">
-        <button className="btn" onClick={() => (history.length > 1 ? history.back() : (location.hash = '#/files'))}>
+        <button className="btn" onClick={onBack ?? (() => (history.length > 1 ? history.back() : (location.hash = '#/files')))}>
           ← Back
         </button>
         <span className="truncate text-sm">{name}</span>

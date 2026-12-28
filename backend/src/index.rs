@@ -349,6 +349,11 @@ pub struct Size {
 /// A thumbnail or larger preview. Seeing the file in the list is enough: these are reduced copies, never the original.
 pub async fn thumb(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Query(q): Query<Size>) -> AppResult<Response> {
     access::node(&app, &u, node, READ).await?;
+    picture(&app, node, &q.size).await
+}
+
+/// The stored thumbnail ("preview" = the larger one), for someone already allowed to see the file.
+pub async fn picture(app: &App, node: Uuid, size: &str) -> AppResult<Response> {
     let ready: Option<(i16,)> = sqlx::query_as(
         "SELECT d.thumb FROM derived d JOIN nodes n ON n.id = d.node_id WHERE d.node_id = $1 AND d.mtime_ns = n.mtime_ns AND d.size = n.size",
     )
@@ -363,8 +368,8 @@ pub async fn thumb(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>
         }
         _ => return Err(not_found()),
     }
-    let what = if q.size == "preview" { "preview" } else { "thumb" };
-    let bytes = tokio::fs::read(cache_file(&app, node, what)).await.map_err(|_| not_found())?;
+    let what = if size == "preview" { "preview" } else { "thumb" };
+    let bytes = tokio::fs::read(cache_file(app, node, what)).await.map_err(|_| not_found())?;
     Ok(([(header::CONTENT_TYPE, "image/webp"), (header::CACHE_CONTROL, "private, max-age=86400")], bytes).into_response())
 }
 
@@ -456,22 +461,32 @@ pub struct Page {
 
 /// Pictures and videos, newest first by when they were taken.
 pub async fn photos(State(app): State<App>, Auth(u): Auth, Query(p): Query<Page>) -> AppResult<Json<Value>> {
+    gallery(&app, &u, "Photos", kinds::pictures(), p.offset).await
+}
+
+pub async fn videos(State(app): State<App>, Auth(u): Auth, Query(p): Query<Page>) -> AppResult<Json<Value>> {
+    gallery(&app, &u, "Videos", kinds::videos(), p.offset).await
+}
+
+/// What a gallery shows: files of its kinds in the person's own folder of that name, not the rest of their files.
+/// One without a thumbnail yet is listed too, so that a new upload doesn't seem lost.
+async fn gallery(app: &App, u: &User, folder: &str, extensions: Vec<String>, offset: i64) -> AppResult<Json<Value>> {
     let sql = format!(
         "SELECT n.id, n.path, n.parent, n.name, n.is_dir, n.size, n.ino, n.mtime_ns, n.btime_ns,
-                true AS thumb, NULL::text AS body
-         FROM nodes n JOIN derived d ON d.node_id = n.id
-         WHERE {VISIBLE} AND d.thumb = 1 AND lower(substring(n.name from '\\.([^.]*)$')) = ANY($2)
+                COALESCE(d.thumb = 1, false) AS thumb, NULL::text AS body
+         FROM nodes n LEFT JOIN derived d ON d.node_id = n.id
+         WHERE {VISIBLE} AND NOT n.is_dir AND lower(substring(n.name from '\\.([^.]*)$')) = ANY($2)
          ORDER BY COALESCE(d.taken, to_timestamp(n.mtime_ns / 1000000000) AT TIME ZONE 'UTC') DESC, n.id LIMIT 120 OFFSET $3"
     );
     let rows: Vec<Found> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(readable(&app, &u).await?)
-        .bind(kinds::media())
-        .bind(p.offset.max(0))
+        .bind(vec![format!("{}/{folder}", u.username)])
+        .bind(extensions)
+        .bind(offset.max(0))
         .fetch_all(&app.db)
         .await?;
     let mut out = Vec::new();
     for f in rows {
-        if let Some(v) = show(&app, &u, &f.node, f.thumb).await? {
+        if let Some(v) = show(app, u, &f.node, f.thumb).await? {
             out.push(v);
         }
     }

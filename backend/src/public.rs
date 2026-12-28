@@ -1,5 +1,11 @@
-//! What a public link opens, without an account. A download link shows and serves one file or folder; an upload-only
-//! link accepts files into a folder and shows nothing.
+//! What a public link opens, without an account. What a visitor may do is the link's level, never more than its maker
+//! may do there at that moment (so a view-only lock holds them back too):
+//!
+//!   view        look: listings, pictures of pages, documents read-only
+//!   download    and download
+//!   upload      add files to a folder, seeing nothing
+//!   contribute  look, download and add; nothing is replaced
+//!   edit        and rename, delete (to the owner's trash) and edit documents
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -18,42 +24,81 @@ use std::os::unix::fs::FileExt;
 use uuid::Uuid;
 
 use crate::{
-    access::{self, DOWNLOAD, SHARE, WRITE},
+    access::{self, DOWNLOAD, READ, SHARE, WRITE},
     api::App,
     auth::{token_hash, verify_password},
     error::{AppError, AppResult, bad, forbidden, not_found, unauthorized},
-    files,
+    auth::User,
+    files, index, office,
     library::Node,
     storage::{FILES, TMP, valid_name, valid_rel},
     throttle,
 };
+
+pub const LEVELS: [&str; 5] = ["view", "download", "upload", "contribute", "edit"];
+
+/// The rights a level stands for.
+pub fn rights(level: &str) -> u8 {
+    match level {
+        "view" => READ,
+        "download" => READ | DOWNLOAD,
+        "upload" => WRITE,
+        _ => READ | DOWNLOAD | WRITE,
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct Link {
     id: Uuid,
     node_id: Uuid,
     created_by: Uuid,
-    upload_only: bool,
+    access: String,
     password_hash: Option<String>,
 }
 
-/// The link and what it points at, if it still works: not expired, and its maker may still share that item.
-async fn find(app: &App, token: &str) -> AppResult<(Link, Node)> {
+/// A link's target and maker, if it still works: its maker may still share that item with these rights.
+async fn check(app: &App, link: &Link) -> AppResult<(Node, User)> {
+    let node = app.lib.by_id(link.node_id).await?;
+    let maker = crate::auth::user_by_id(app, link.created_by).await?.ok_or_else(not_found)?;
+    // as given: a view-only lock takes writing away for now, it doesn't break the link
+    let need = SHARE | rights(&link.access);
+    if access::granted(app, &maker, &node.path).await? & need != need {
+        return Err(not_found());
+    }
+    Ok((node, maker))
+}
+
+/// The link and what it points at, if it still works and hasn't expired.
+async fn find(app: &App, token: &str) -> AppResult<(Link, Node, User)> {
     let link: Link = sqlx::query_as(
-        "SELECT id, node_id, created_by, upload_only, password_hash FROM links
+        "SELECT id, node_id, created_by, access, password_hash FROM links
          WHERE token_hash = $1 AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(token_hash(token))
     .fetch_optional(&app.db)
     .await?
     .ok_or_else(not_found)?;
-    let node = app.lib.by_id(link.node_id).await?;
-    let maker = crate::auth::user_by_id(app, link.created_by).await?.ok_or_else(not_found)?;
-    let need = SHARE | if link.upload_only { WRITE } else { DOWNLOAD };
-    if access::access(app, &maker, &node.path).await? & need != need {
-        return Err(not_found());
-    }
-    Ok((link, node))
+    let (node, maker) = check(app, &link).await?;
+    Ok((link, node, maker))
+}
+
+/// For saving what a visitor typed: the link's maker, if link `id` still lets visitors change `path`.
+pub async fn still_edits(app: &App, id: Uuid, path: &str) -> AppResult<Option<User>> {
+    let link: Option<Link> = sqlx::query_as(
+        "SELECT id, node_id, created_by, access, password_hash FROM links
+         WHERE id = $1 AND access = 'edit' AND (expires_at IS NULL OR expires_at > now())",
+    )
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await?;
+    let Some(link) = link else { return Ok(None) };
+    let (node, maker) = match check(app, &link).await {
+        Ok(found) => found,
+        Err(AppError::Code(..)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let allowed = access::is_under(path, &node.path) && access::access(app, &maker, path).await? & WRITE != 0;
+    Ok(allowed.then_some(maker))
 }
 
 fn cookie_name(link: &Link) -> String {
@@ -69,12 +114,22 @@ fn unlocked(link: &Link, token: &str, headers: &HeaderMap) -> bool {
     link.password_hash.is_none() || CookieJar::from_headers(headers).get(&cookie_name(link)).is_some_and(|c| c.value() == proof(link, token))
 }
 
+/// What a visitor may do at `path` right now.
+async fn may(app: &App, link: &Link, maker: &User, path: &str) -> AppResult<u8> {
+    Ok(rights(&link.access) & access::access(app, maker, path).await?)
+}
+
 pub async fn info(State(app): State<App>, Path(token): Path<String>, headers: HeaderMap) -> AppResult<Json<Value>> {
-    let (link, node) = find(&app, &token).await?;
+    let (link, node, maker) = find(&app, &token).await?;
     if !unlocked(&link, &token, &headers) {
         return Ok(Json(json!({ "locked": true })));
     }
-    Ok(Json(json!({ "locked": false, "name": node.name, "is_dir": node.is_dir, "size": node.size, "upload_only": link.upload_only })))
+    let have = may(&app, &link, &maker, &node.path).await?;
+    let thumb = !node.is_dir && have & READ != 0 && index::with_thumbnail(&app, &[node.id]).await?.contains(&node.id);
+    Ok(Json(json!({
+        "locked": false, "name": node.name, "is_dir": node.is_dir, "size": node.size, "access": link.access,
+        "write": have & WRITE != 0, "office": app.office.is_some(), "thumb": thumb, "held": app.lib.held(&node.path).await?,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -89,7 +144,7 @@ pub async fn unlock(
     headers: HeaderMap,
     Json(r): Json<Unlock>,
 ) -> AppResult<Response> {
-    let (link, node) = find(&app, &token).await?;
+    let (link, node, _) = find(&app, &token).await?;
     let ip = throttle::ip_key("link", throttle::client_ip(peer, &headers, app.cfg.trust_proxy));
     let key = format!("link:{}", link.id);
     app.limiter.check(&ip, throttle::LOGIN_IP)?;
@@ -111,38 +166,46 @@ pub struct At {
     path: String,
 }
 
-/// An item inside what a download link points at.
-async fn inside(app: &App, token: &str, headers: &HeaderMap, rel: &str) -> AppResult<Node> {
-    let (link, node) = find(app, token).await?;
+/// The item at `rel` inside what the link points at ("" = that item itself), for a visitor who needs `need` there.
+async fn inside(app: &App, token: &str, headers: &HeaderMap, rel: &str, need: u8) -> AppResult<(Link, Node, User)> {
+    let (link, root, maker) = find(app, token).await?;
     if !unlocked(&link, token, headers) {
         return Err(unauthorized("locked"));
     }
-    if link.upload_only {
+    if rights(&link.access) & need != need {
         return Err(forbidden());
     }
-    if rel.is_empty() {
-        return Ok(node);
+    let node = if rel.is_empty() {
+        root
+    } else {
+        if !valid_rel(rel) || !root.is_dir {
+            return Err(not_found());
+        }
+        app.lib.get(&format!("{}/{rel}", root.path)).await?
+    };
+    if may(app, &link, &maker, &node.path).await? & need != need {
+        return Err(if app.lib.frozen(&node.path).await? { crate::library::LibError::ViewOnly.into() } else { forbidden() });
     }
-    if !valid_rel(rel) || !node.is_dir {
-        return Err(not_found());
-    }
-    Ok(app.lib.get(&format!("{}/{rel}", node.path)).await?)
+    Ok((link, node, maker))
 }
 
 pub async fn list(State(app): State<App>, Path(token): Path<String>, Query(q): Query<At>, headers: HeaderMap) -> AppResult<Json<Value>> {
-    let dir = inside(&app, &token, &headers, &q.path).await?;
+    let (link, dir, maker) = inside(&app, &token, &headers, &q.path, READ).await?;
     let base = if q.path.is_empty() { String::new() } else { format!("{}/", q.path) };
-    Ok(Json(app
-        .lib
-        .list(&dir.path)
-        .await?
-        .into_iter()
-        .map(|n| json!({ "path": format!("{base}{}", n.name), "name": n.name, "is_dir": n.is_dir, "size": n.size }))
-        .collect()))
+    let entries = app.lib.list(&dir.path).await?;
+    let ids: Vec<Uuid> = entries.iter().map(|n| n.id).collect();
+    let thumbs = index::with_thumbnail(&app, &ids).await?;
+    let mut out = Vec::new();
+    for n in entries {
+        out.push(json!({ "path": format!("{base}{}", n.name), "name": n.name, "is_dir": n.is_dir, "size": n.size,
+                         "thumb": thumbs.contains(&n.id), "held": app.lib.held(&n.path).await? }));
+    }
+    let write = may(&app, &link, &maker, &dir.path).await? & WRITE != 0;
+    Ok(Json(json!({ "entries": out, "write": write })))
 }
 
 pub async fn content(State(app): State<App>, Path(token): Path<String>, Query(q): Query<At>, headers: HeaderMap) -> AppResult<Response> {
-    let n = inside(&app, &token, &headers, &q.path).await?;
+    let (_, n, _) = inside(&app, &token, &headers, &q.path, DOWNLOAD).await?;
     if n.is_dir {
         return files::zip(&app, &n).await;
     }
@@ -150,25 +213,46 @@ pub async fn content(State(app): State<App>, Path(token): Path<String>, Query(q)
 }
 
 #[derive(Deserialize)]
+pub struct Sized {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    size: String,
+}
+
+/// A reduced picture of a file, which is all a view-only link shows of pictures.
+pub async fn thumb(State(app): State<App>, Path(token): Path<String>, Query(q): Query<Sized>, headers: HeaderMap) -> AppResult<Response> {
+    let (_, n, _) = inside(&app, &token, &headers, &q.path, READ).await?;
+    index::picture(&app, n.id, &q.size).await
+}
+
+/// The document editor on a file: changing it for an edit link, otherwise reading.
+pub async fn document(State(app): State<App>, Path(token): Path<String>, Query(q): Query<At>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let (link, n, maker) = inside(&app, &token, &headers, &q.path, READ).await?;
+    let have = may(&app, &link, &maker, &n.path).await?;
+    office::guest(&app, &n, link.id, have & WRITE != 0, have & DOWNLOAD != 0).await
+}
+
+#[derive(Deserialize)]
 pub struct Named {
     name: String,
+    #[serde(default)]
+    path: String,
 }
 
 /// One file as the request body. Never replaces anything: a taken name gets a number.
 pub async fn upload(State(app): State<App>, Path(token): Path<String>, Query(q): Query<Named>, headers: HeaderMap, body: Body) -> AppResult<Response> {
     crate::activity::set_actor(None, "public link");
-    let (link, node) = find(&app, &token).await?;
-    if !unlocked(&link, &token, &headers) {
-        return Err(unauthorized("locked"));
-    }
-    if !link.upload_only {
+    let (link, dir, _) = inside(&app, &token, &headers, &q.path, WRITE).await?;
+    // an upload-only visitor can't see folders, so can't pick one
+    if !dir.is_dir || (link.access == "upload" && !q.path.is_empty()) {
         return Err(forbidden());
     }
     if !valid_name(&q.name) {
         return Err(bad("bad_name"));
     }
     let length: u64 = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).ok_or_else(|| bad("bad_upload"))?;
-    let target = format!("{}/{}", node.path, q.name);
+    let target = format!("{}/{}", dir.path, q.name);
     access::fits(&app, &target, length, None).await?;
     let id = Uuid::new_v4().to_string();
     let tmp = format!("{TMP}/{id}");
@@ -198,4 +282,43 @@ pub async fn upload(State(app): State<App>, Path(token): Path<String>, Query(q):
     }
     result?;
     Ok(StatusCode::CREATED.into_response())
+}
+
+/// Renaming and deleting are for edit links, and never of the linked item itself.
+async fn changeable(app: &App, token: &str, headers: &HeaderMap, rel: &str) -> AppResult<Node> {
+    crate::activity::set_actor(None, "public link");
+    let (link, n, _) = inside(app, token, headers, rel, WRITE).await?;
+    if link.access != "edit" || rel.is_empty() {
+        return Err(forbidden());
+    }
+    Ok(n)
+}
+
+pub async fn new_folder(State(app): State<App>, Path(token): Path<String>, headers: HeaderMap, Json(r): Json<Named>) -> AppResult<Json<Value>> {
+    crate::activity::set_actor(None, "public link");
+    let (link, dir, _) = inside(&app, &token, &headers, &r.path, WRITE).await?;
+    if link.access != "edit" || !dir.is_dir {
+        return Err(forbidden());
+    }
+    if !valid_name(&r.name) {
+        return Err(bad("bad_name"));
+    }
+    app.lib.mkdir(&format!("{}/{}", dir.path, r.name)).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn rename(State(app): State<App>, Path(token): Path<String>, headers: HeaderMap, Json(r): Json<Named>) -> AppResult<Json<Value>> {
+    let n = changeable(&app, &token, &headers, &r.path).await?;
+    if !valid_name(&r.name) {
+        return Err(bad("bad_name"));
+    }
+    let folder = n.path.rsplit_once('/').map_or("", |p| p.0);
+    app.lib.rename(&n.path, &format!("{folder}/{}", r.name)).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn delete(State(app): State<App>, Path(token): Path<String>, headers: HeaderMap, Json(r): Json<At>) -> AppResult<Json<Value>> {
+    let n = changeable(&app, &token, &headers, &r.path).await?;
+    app.lib.trash(&n.path).await?;
+    Ok(Json(json!({ "ok": true })))
 }

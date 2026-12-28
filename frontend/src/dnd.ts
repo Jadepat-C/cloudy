@@ -29,6 +29,8 @@ function movable(from: Held, root: string | null, folder: string) {
 }
 
 async function move(root: string | null, nodes: Node[], to_root: string | null, folder: string, name: string) {
+  // Photos and Videos are made the first time something is put in them
+  if (!to_root && (folder === 'Photos' || folder === 'Videos')) await api('/folders', { path: folder }).catch(() => {})
   const done: { from: string; to: string }[] = []
   const failed: string[] = []
   for (const n of nodes) {

@@ -456,8 +456,16 @@ def find_and_view(alice):
     check("and a larger preview", req("GET", f"/api/thumb/{node}?size=preview", cookie=mine)[0] == 200)
     check("not for others", req("GET", f"/api/thumb/{node}", cookie=out)[0] == 404 and req("GET", f"/api/thumb/{node}")[0] == 401)
     photos = lambda who: sorted(p["name"] for p in get(who, "/api/photos")[1])
-    check("photos lists pictures and videos", set(photos(mine)) >= {"clip.mp4", "photo.heic"} and "scan.pdf" not in photos(mine), str(photos(mine)))
-    check("...only one's own", photos(out) == [])
+    videos = lambda who: sorted(p["name"] for p in get(who, "/api/videos")[1])
+    check("files elsewhere are in neither gallery", "photo.heic" not in photos(mine) and "clip.mp4" not in videos(mine))
+    for d in ["Photos", "Photos/trip", "Photos/x.jpg", "Videos", "Photos2"]: post(mine, "/api/folders", {"path": d})
+    for p in ["Photos/trip/in.heic", "Photos2/no.heic"]: shutil.copy(f"{fixtures}/photo.heic", f"{home}/{p}")
+    shutil.copy(f"{home}/find/clip.mp4", f"{home}/Videos/holiday.mp4")
+    shutil.copy(f"{home}/find/clip.mp4", f"{home}/Photos/stray.mp4")
+    upload(mine, "Photos/new.jpg", b"not yet drawn")
+    check("Photos shows the pictures in its folder, drawn or not", wait(lambda: photos(mine) == ["in.heic", "new.jpg"]), str(photos(mine)))
+    check("Videos shows the videos in its folder", wait(lambda: videos(mine) == ["holiday.mp4"]), str(videos(mine)))
+    check("...only one's own", photos(out) == [] and videos(out) == [])
     check("the worker's file address is closed", req("GET", "/worker/file/" + "0" * 64)[0] == 404)
 
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:d=2", "-c:v", "mpeg4", f"{home}/find/old.avi"], check=True)
@@ -476,8 +484,8 @@ def find_and_view(alice):
     check("shared: found, under the shared folder", sorted(r["path"] for r in hit) == ["photo.heic", "scan.pdf"] and all(r["root"] == folder for r in hit), str(hit))
     check("view-only sees reduced pictures, not the file", req("GET", f"/api/thumb/{node}?size=preview", cookie=friend)[0] == 200
           and req("GET", f"/api/content?root={folder}&path=photo.heic", cookie=friend)[0] == 403)
-    check("...and search and photos say so", not any(r["download"] for r in hit) and all(r["download"] for r in find(mine, "ผู้ใหญ่บ้าน"))
-          and not any(r["download"] for r in get(friend, "/api/photos")[1]))
+    check("...and search says so", not any(r["download"] for r in hit) and all(r["download"] for r in find(mine, "ผู้ใหญ่บ้าน")))
+    check("what is shared stays out of Photos", get(friend, "/api/photos")[1] == [])
     grant = next(g for g in get(mine, f"/api/nodes/{folder}/shares")[1]["grants"] if g["user"] == "sfriend")
     req("DELETE", f"/api/grants/{grant['id']}", cookie=mine)
     check("unshared: gone again", names(friend, "ผู้ใหญ่บ้าน") == [] and req("GET", f"/api/thumb/{node}", cookie=friend)[0] == 404)
@@ -485,7 +493,7 @@ def find_and_view(alice):
     with open(f"{home}/find/old.txt", "wb") as f: f.write("replaced with zebras".encode())
     check("a changed file is read again", wait(lambda: names(mine, "zebras") == ["old.txt"]) and names(mine, "การประชุม") == [])
     post(mine, "/api/trash", {"path": "find/scan.pdf"})
-    check("trashed files are not found", names(mine, "ผู้ใหญ่บ้าน") == ["photo.heic"])
+    check("trashed files are not found", "scan.pdf" not in names(mine, "ผู้ใหญ่บ้าน") and "photo.heic" in names(mine, "ผู้ใหญ่บ้าน"))
     post(mine, "/api/trash", {"path": "find"})
 
 def sign_in_with(provider, claims, cookie=None, invite="", nonce=None, state=None):
@@ -916,7 +924,7 @@ def sharing(alice):
     s, _, h = req("POST", base + "/unlock", {"password": "open sesame"}); guest = h["set-cookie"].split(";")[0]
     check("download through a link", req("GET", base + "/content?path=f.txt", cookie=guest)[1] in (b"v1", b"v2"))
     check("link can't reach outside", get(guest, base + "/files?path=../private")[0] == 404)
-    s, up = post(alice, f"/api/nodes/{root}/links", {"upload_only": True, "days": 1})
+    s, up = post(alice, f"/api/nodes/{root}/links", {"access": "upload", "days": 1})
     base = f"/api/public/{up['token']}"
     check("upload-only link shows nothing", get(None, base + "/files")[0] == 403 and req("GET", base + "/content?path=f.txt")[0] == 403)
     before = open(f"{data}/files/alice/proj/f.txt", "rb").read()
@@ -1187,6 +1195,58 @@ def view_only(alice):
           and post(alice, "/api/trash", {"path": "open/b.txt"})[0] == 409)
     check("unlocked, the editor writes again, with what was given", lock(frozen, False) == 200 and create(bob, "y.txt", 0, frozen)[0] == 201)
 
+def links(alice):
+    """What each level of public link may and may not do."""
+    carol = person(alice, "lcarol")
+    for p in ["shared", "shared/sub"]: post(alice, "/api/folders", {"path": p})
+    upload(alice, "shared/a.txt", b"aaa"); upload(alice, "shared/sub/b.txt", b"bbb"); upload(alice, "shared/doc.docx", b"not really")
+    root = node_id(alice, "", "shared")
+    def make(level, node=None, **more):
+        s, b = post(alice, f"/api/nodes/{node or root}/links", {"access": level, **more})
+        return s, f"/api/public/{b['token']}" if s == 200 else b
+    got = {level: make(level)[1] for level in ["view", "download", "upload", "contribute", "edit"]}
+    put = lambda base, name, path="": req("PUT", f"{base}/upload?name={name}&path={path}", b"x")[0]
+    said = lambda base: (req("GET", f"{base}/files")[0], req("GET", f"{base}/content?path=a.txt")[0], put(base, f"by-{len(os.listdir(data + '/files/alice/shared'))}.txt"))
+    check("view: looks, no download, no upload", said(got["view"]) == (200, 403, 403) and req("GET", f"{got['view']}/content")[0] == 403)
+    check("download: looks and downloads", said(got["download"]) == (200, 200, 403))
+    check("upload only: adds and sees nothing", said(got["upload"]) == (403, 403, 201) and put(got["upload"], "n", "sub") == 403)
+    check("download and upload: all three", said(got["contribute"]) == (200, 200, 201) and put(got["contribute"], "c.txt", "sub") == 201)
+    change = lambda base, what, **body: post(None, f"{base}/{what}", body)[0]
+    check("only an edit link renames, deletes, makes folders", all(change(got[l], "delete", path="a.txt") == 403 and change(got[l], "rename", path="a.txt", name="z") == 403
+          and change(got[l], "folder", path="", name="nf") == 403 for l in ["view", "download", "upload", "contribute"]))
+    edit = got["edit"]
+    check("edit: folder, rename, delete", change(edit, "folder", path="", name="nf") == 200 and change(edit, "rename", path="a.txt", name="renamed.txt") == 200
+          and change(edit, "delete", path="sub/c.txt") == 200)
+    check("...what is deleted is in the owner's trash", any(t["name"] == "c.txt" for t in get(alice, "/api/trash")[1]))
+    check("never the linked folder itself, nor outside it", change(edit, "delete", path="") == 403 and change(edit, "rename", path="", name="x") == 403
+          and change(edit, "delete", path="../shared") == 404 and change(edit, "rename", path="nf", name="../out") == 400 and put(edit, "x", "../") == 404)
+    node = node_id(alice, "shared", "renamed.txt")
+    post(alice, f"/api/nodes/{node}/lock", {"locked": True})
+    check("a lock holds visitors back too", change(edit, "delete", path="renamed.txt") == 409)
+    post(alice, f"/api/nodes/{root}/lock", {"locked": True, "view_only": True})
+    info = req("GET", edit)
+    check("view only: the link still opens, without writing", info[0] == 200 and json.loads(info[1])["write"] is False and said(edit)[:1] == (200,)
+          and put(edit, "no.txt") == 409 and change(edit, "folder", path="", name="no") == 409 and change(edit, "delete", path="sub/b.txt") == 409)
+    post(alice, f"/api/nodes/{root}/lock", {"locked": False})
+    f = node_id(alice, "shared/sub", "b.txt")
+    check("a single file can't be uploaded to, a text file not edited", make("contribute", f)[0] == 400 and make("upload", f)[0] == 400 and make("edit", f)[0] == 400
+          and make("edit", node_id(alice, "shared", "doc.docx"))[0] == 200 and make("own")[0] == 400)
+
+    s, named = make("view", name="  Family  ", password="link-pass-123", days=5)
+    listed = lambda: get(alice, f"/api/nodes/{root}/shares")[1]["links"]
+    before = next(l for l in listed() if l["name"] == "Family")
+    check("a link has the name given", before["access"] == "view" and before["password"] and before["expires"])
+    patch = lambda who, access, id=before["id"]: post(who, f"/api/links/{id}", {"access": access}, method="PATCH")[0]
+    check("someone else can't change it", patch(carol, "edit") == 404)
+    post(alice, f"/api/nodes/{root}/shares", {"user": "lcarol", "perms": ["read", "share"]})
+    check("nor raise it past their own rights", patch(carol, "edit") == 403 and patch(carol, "download") == 403)
+    check("its owner can, at the same address", patch(alice, "download") == 200)
+    after = next(l for l in listed() if l["id"] == before["id"])
+    check("...keeping name, password and end date", {**after, "access": "view"} == before)
+    check("...and it still asks for the password", json.loads(req("GET", named)[1]) == {"locked": True} and req("GET", f"{named}/content")[0] == 401)
+    for l in listed(): post(alice, f"/api/links/{l['id']}", method="DELETE")
+    check("removed links stop working", req("GET", edit)[0] == 404)
+
 def webdav(alice):
     pw = post(alice, "/api/me/app-passwords", {"name": "test"})[1]["password"]
     def dav(method, path, body=None, headers=None, user="alice", password=pw):
@@ -1370,6 +1430,7 @@ try:
     recently(alice)
     locking(alice)
     view_only(alice)
+    links(alice)
     twice_at_once(alice)
     no_flood(alice)
     webdav(alice)

@@ -13,11 +13,17 @@ function saved(): string[] {
   }
 }
 
-/** The menu in the order this browser's user chose. Entries added to Cloudy later come at the end. */
+/** The menu in the order this browser's user chose. Entries added to Cloudy later come after their usual neighbour. */
 export function useMenuOrder<T extends { name: string }>(entries: T[]) {
   const [order, setOrder] = useState(saved)
-  const rank = (e: T) => (order.indexOf(e.name) + 1 || order.length + 1 + entries.indexOf(e))
-  const shown = [...entries].sort((a, b) => rank(a) - rank(b))
+  // an entry the saved order doesn't know goes after the one it follows to begin with
+  const ranked = [...order]
+  entries.forEach((e, i) => {
+    if (ranked.includes(e.name)) return
+    const before = i ? ranked.indexOf(entries[i - 1]!.name) : -1
+    ranked.splice(before >= 0 ? before + 1 : i ? ranked.length : 0, 0, e.name)
+  })
+  const shown = [...entries].sort((a, b) => ranked.indexOf(a.name) - ranked.indexOf(b.name))
   /** Puts `name` just before or after `next`. */
   const place = (name: string, next: string, after: boolean) => {
     if (name === next) return

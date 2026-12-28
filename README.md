@@ -9,7 +9,7 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 - [Passkeys and single sign-on](docs/SIGN-IN.md), each way of signing in switchable
 - Upload of files and folders (resumable), download (folders as zip), rename, move, versions, trash
 - Files added or edited directly on the server are picked up
-- Sharing with people and groups, your own sharing roles, team folders, public links (password, expiry, upload-only), size limits. Moving someone else's file
+- Sharing with people and groups, your own sharing roles, team folders, public links (view, download, upload or edit; password, expiry, a name), size limits. Moving someone else's file
   into your own folder leaves the original in their trash. Only the owner (or a team folder's managers) can delete from it for good
 - Favourites, coloured tags and a Recent page
 - A folder tree, drag and drop, and a sidebar you can rearrange

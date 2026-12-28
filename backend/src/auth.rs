@@ -28,7 +28,7 @@ use crate::{
 
 const COOKIE: &str = "cloudy_session";
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Clone, Debug, sqlx::FromRow)]
 pub struct User {
     pub id: Uuid,
     pub username: String,

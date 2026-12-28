@@ -38,6 +38,7 @@ const WORDS: Record<string, (e: Entry) => string> = {
   team_created: (e) => `made the team folder ${e.target}`,
   share_added: (e) => `shared ${e.target} ${e.detail}`,
   share_removed: (e) => `stopped sharing ${e.target} ${e.detail}`,
+  link_changed: (e) => `changed the public link to ${e.target} to ${e.detail}`,
   link_created: (e) => `made a public ${e.detail} link to ${e.target}`,
   link_removed: (e) => `removed a public link to ${e.target}`,
   trash_purged: (e) => `deleted ${e.target} for good`,
