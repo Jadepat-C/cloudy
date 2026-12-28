@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     api::App,
-    access::{self, DOWNLOAD, Place, READ, SHARE, WRITE, place},
+    access::{self, DOWNLOAD, MANAGE, Place, READ, SHARE, WRITE, place},
     auth::{Auth, User},
     error::{AppError, AppResult, bad, conflict, forbidden, not_found},
     library::Node,
@@ -98,7 +98,7 @@ pub async fn list(State(app): State<App>, Auth(u): Auth, Query(q): Query<At>, he
 
 pub async fn new_folder(State(app): State<App>, Auth(u): Auth, Json(r): Json<At>) -> AppResult<Json<Value>> {
     let at = place(&app, &u, r.root, &r.path).await?.inside()?;
-    access::require(&app, &u, &at.path, WRITE).await?;
+    access::require(&app, &u, &at.path, MANAGE).await?;
     let n = app.lib.mkdir(&at.path).await?;
     Ok(Json(view(&at, &n)))
 }
@@ -119,8 +119,8 @@ pub async fn rename(State(app): State<App>, Auth(u): Auth, Json(r): Json<MoveReq
     let to_root = if r.to_home { None } else { r.to_root.or(r.root) };
     let to = place(&app, &u, to_root, &r.to).await?.inside()?;
     // moving takes it away from here and adds it there
-    access::require(&app, &u, &from.path, WRITE).await?;
-    access::require(&app, &u, &to.path, WRITE).await?;
+    access::require(&app, &u, &from.path, MANAGE).await?;
+    access::require(&app, &u, &to.path, MANAGE).await?;
     let other_owner = access::top_of(&from.path) != access::top_of(&to.path);
     if other_owner {
         // otherwise "may edit but not download" could be undone by moving the file into one's own folder
@@ -139,7 +139,7 @@ pub async fn rename(State(app): State<App>, Auth(u): Auth, Json(r): Json<MoveReq
 
 pub async fn trash(State(app): State<App>, Auth(u): Auth, Json(r): Json<At>) -> AppResult<Json<Value>> {
     let at = place(&app, &u, r.root, &r.path).await?.inside()?;
-    access::require(&app, &u, &at.path, WRITE).await?;
+    access::require(&app, &u, &at.path, MANAGE).await?;
     let id = app.lib.trash(&at.path).await?;
     Ok(Json(json!({ "ok": true, "id": id })))
 }
@@ -148,7 +148,7 @@ pub async fn trash(State(app): State<App>, Auth(u): Auth, Json(r): Json<At>) -> 
 pub async fn trash_list(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     let mut out = Vec::new();
     for t in app.lib.all_trashed().await? {
-        if access::granted(&app, &u, &t.path).await? & (READ | WRITE) == READ | WRITE {
+        if access::granted(&app, &u, &t.path).await? & (READ | MANAGE) == READ | MANAGE {
             let shown = t.path.strip_prefix(&format!("{}/", u.username)).unwrap_or(&t.path);
             out.push(json!({ "id": t.id, "path": shown, "name": t.name, "is_dir": t.is_dir, "size": t.size,
                              "deleted": t.deleted_at.timestamp_millis(), "purge": may_purge(&app, &u, &t.path).await? }));
@@ -158,7 +158,7 @@ pub async fn trash_list(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
 }
 
 /// Destroying what is in a trash is for whoever the folder belongs to: its owner, or a team folder's managers. Others
-/// with edit access can only put things back.
+/// who may manage can only put things back.
 pub(crate) async fn may_purge(app: &App, u: &User, path: &str) -> AppResult<bool> {
     let top = access::top_of(path);
     Ok(top == u.username || (access::is_under(top, access::TEAM) && access::access(app, u, top).await? & SHARE != 0))
@@ -170,7 +170,7 @@ async fn own_trash(app: &App, u: &User, id: Uuid) -> AppResult<String> {
     if have & READ == 0 {
         return Err(not_found());
     }
-    if have & WRITE == 0 {
+    if have & MANAGE == 0 {
         return Err(forbidden());
     }
     Ok(path)
@@ -379,7 +379,7 @@ pub async fn create_upload(State(app): State<App>, Auth(u): Auth, headers: Heade
     let length = number(&headers, &LENGTH)?;
     let root = metadata(&headers, "root").and_then(|v| v.parse().ok());
     let at = place(&app, &u, root, &metadata(&headers, "path").ok_or_else(|| bad("bad_upload"))?).await?.inside()?;
-    access::require(&app, &u, &at.path, WRITE).await?;
+    access::require(&app, &u, &at.path, access::saving(&app, &at.path).await).await?;
     let target = at.path;
     // the file's own modification time, so it isn't replaced by the time of the upload
     let modified: Option<i64> = metadata(&headers, "modified").and_then(|v| v.parse().ok());
@@ -409,7 +409,7 @@ pub async fn create_upload(State(app): State<App>, Auth(u): Auth, headers: Heade
 /// (on a 4xx it would start over).
 async fn finish(app: &App, u: &User, id: Uuid, target: &str, length: u64) -> AppResult<()> {
     // access may have been taken away, or the folder filled up, while the upload ran
-    access::require(app, u, target, WRITE).await?;
+    access::require(app, u, target, access::saving(app, target).await).await?;
     access::fits(app, target, 0, Some(id)).await?;
     if access::room(app, target, Some(id)).await?.is_some_and(|r| length > r) {
         return Err(AppError::Code(StatusCode::PAYLOAD_TOO_LARGE, "storage_full"));

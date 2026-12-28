@@ -6,7 +6,8 @@ import { Card, useAction, confirmAsk } from './ui'
 const RIGHTS: [Perm, string][] = [
   ['download', 'Download'],
   ['comment', 'Comment'],
-  ['write', 'Add, change and delete'],
+  ['write', 'Change what is in files'],
+  ['manage', 'Add, rename, move and delete'],
   ['share', 'Share with others'],
 ]
 const blank = { id: '', name: '', perms: ['read'] as Perm[] }
@@ -30,7 +31,7 @@ export function Roles() {
   const label = (perms: Perm[]) => ['View', ...RIGHTS.filter(([p]) => perms.includes(p)).map((r) => r[1].toLowerCase())].join(', ')
   return (
     <Card title="Sharing roles">
-      <p className="text-sm text-muted">Besides view, comment, edit and manage. Changing a role changes what everyone who has it can do.</p>
+      <p className="text-sm text-muted">Besides view, comment, edit, manage and admin. Changing a role changes what everyone who has it can do.</p>
       <ul className="text-sm">
         {roles.map((r) => (
           <li key={r.id} className="flex items-center gap-2 border-b border-line py-1.5">

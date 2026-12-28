@@ -22,7 +22,7 @@ use futures::StreamExt;
 use uuid::Uuid;
 
 use crate::{
-    access::{self, DOWNLOAD, READ, WRITE},
+    access::{self, DOWNLOAD, MANAGE, READ, WRITE},
     api::App,
     auth::{User, token_hash},
     error::{AppError, AppResult, bad, conflict, forbidden, not_found},
@@ -336,7 +336,7 @@ async fn serve(app: &App, u: &User, method: &Method, url_path: &str, headers: &H
         "PUT" => put(app, u, &segs, headers, body).await,
         "MKCOL" => {
             let path = changeable(app, u, &segs).await?;
-            access::require(app, u, &path, WRITE).await?;
+            access::require(app, u, &path, MANAGE).await?;
             app.dav_locks.check(&path, headers, None, false)?;
             if existing(app, &path).await?.is_some() {
                 return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
@@ -350,7 +350,7 @@ async fn serve(app: &App, u: &User, method: &Method, url_path: &str, headers: &H
         }
         "DELETE" => {
             let path = changeable(app, u, &segs).await?;
-            access::require(app, u, &path, WRITE).await?;
+            access::require(app, u, &path, MANAGE).await?;
             app.dav_locks.check(&path, headers, existing(app, &path).await?.map(|n| etag(&n)).as_deref(), true)?;
             app.lib.trash(&path).await?;
             Ok(StatusCode::NO_CONTENT.into_response())
@@ -358,7 +358,7 @@ async fn serve(app: &App, u: &User, method: &Method, url_path: &str, headers: &H
         "MOVE" | "COPY" => transfer(app, u, &segs, headers, method.as_str() == "MOVE").await,
         "LOCK" => {
             let path = changeable(app, u, &segs).await?;
-            access::require(app, u, &path, WRITE).await?;
+            access::require(app, u, &path, access::saving(app, &path).await).await?;
             let asked = axum::body::to_bytes(body, 64 * 1024).await.map_err(|_| bad("bad_request"))?;
             let mut status = StatusCode::OK;
             // no body: keep the lock the client already has
@@ -416,7 +416,7 @@ async fn serve(app: &App, u: &User, method: &Method, url_path: &str, headers: &H
 
 async fn put(app: &App, u: &User, segs: &[String], headers: &HeaderMap, body: Body) -> AppResult<Response> {
     let path = changeable(app, u, segs).await?;
-    access::require(app, u, &path, WRITE).await?;
+    access::require(app, u, &path, access::saving(app, &path).await).await?;
     parent_exists(app, &path).await?;
     let old = existing(app, &path).await?;
     app.dav_locks.check(&path, headers, old.as_ref().map(etag).as_deref(), false)?;
@@ -487,8 +487,10 @@ async fn transfer(app: &App, u: &User, segs: &[String], headers: &HeaderMap, is_
         Target::Real { path, root } if !(root && is_move) => path,
         _ => return Err(forbidden()),
     };
-    access::require(app, u, &from, if is_move { WRITE } else { DOWNLOAD }).await?;
-    access::require(app, u, &to, WRITE).await?;
+    access::require(app, u, &from, if is_move { MANAGE } else { DOWNLOAD }).await?;
+    // copying onto a file changes it; anything else adds, moves or replaces whole things
+    let over_file = !is_move && app.lib.get(&to).await.is_ok_and(|n| !n.is_dir) && app.lib.get(&from).await.is_ok_and(|n| !n.is_dir);
+    access::require(app, u, &to, if over_file { WRITE } else { MANAGE }).await?;
     // the If header speaks about the source for a move, and only tokens matter for the destination
     if is_move {
         let tag = etag(&app.lib.get(&from).await?);

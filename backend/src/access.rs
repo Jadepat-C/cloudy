@@ -19,15 +19,18 @@ pub const TEAM: &str = "Shared";
 pub const READ: u8 = 1;
 /// Get the content.
 pub const DOWNLOAD: u8 = 2;
-/// Create, change, move and delete.
+/// Change what is in a file that exists.
 pub const WRITE: u8 = 4;
 /// Give others access.
 pub const SHARE: u8 = 8;
 /// Comment on documents without changing them.
 pub const COMMENT: u8 = 16;
-pub const ALL: u8 = READ | DOWNLOAD | WRITE | SHARE | COMMENT;
+/// Add files and folders, rename, move and delete.
+pub const MANAGE: u8 = 32;
+pub const ALL: u8 = READ | DOWNLOAD | WRITE | SHARE | COMMENT | MANAGE;
 
-pub const NAMES: [(&str, u8); 5] = [("read", READ), ("download", DOWNLOAD), ("comment", COMMENT), ("write", WRITE), ("share", SHARE)];
+pub const NAMES: [(&str, u8); 6] =
+    [("read", READ), ("download", DOWNLOAD), ("comment", COMMENT), ("write", WRITE), ("manage", MANAGE), ("share", SHARE)];
 
 pub fn to_bits(names: &[String]) -> u8 {
     NAMES.iter().filter(|(n, _)| names.iter().any(|x| x == n)).fold(0, |a, (_, b)| a | b)
@@ -55,8 +58,8 @@ pub fn is_under(path: &str, folder: &str) -> bool {
 /// What someone may do right now: their rights, less any writing under a view-only lock.
 pub async fn access(app: &App, u: &User, path: &str) -> AppResult<u8> {
     let have = granted(app, u, path).await?;
-    if have & (WRITE | COMMENT) != 0 && app.lib.frozen(path).await? {
-        return Ok(have & !(WRITE | COMMENT));
+    if have & (WRITE | COMMENT | MANAGE) != 0 && app.lib.frozen(path).await? {
+        return Ok(have & !(WRITE | COMMENT | MANAGE));
     }
     Ok(have)
 }
@@ -94,6 +97,11 @@ pub async fn require(app: &App, u: &User, path: &str, need: u8) -> AppResult<u8>
         return Err(if locked { crate::library::LibError::ViewOnly.into() } else { forbidden() });
     }
     Ok(have)
+}
+
+/// What putting content at `path` takes: changing a file that is there, or adding one that isn't.
+pub async fn saving(app: &App, path: &str) -> u8 {
+    if app.lib.get(path).await.is_ok() { WRITE } else { MANAGE }
 }
 
 /// A place as the browser names it: a root (a shared item's id, or none for the person's own folder) and a path

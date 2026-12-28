@@ -87,7 +87,7 @@ export const fail = (e: unknown) => tell(errorText(e), { bad: true })
 export type Node = { id: string; path: string; name: string; is_dir: boolean; size: number; modified: number; favourite?: boolean; tags?: string[]; thumb?: boolean; locked?: boolean; view_only?: boolean }
 export type Found = Node & { root: string | null; download: boolean; snippet?: string | null }
 export type Listing = { id: string; perms: Perm[]; entries: Node[]; locked: boolean; may_lock: boolean }
-export type Perm = 'read' | 'download' | 'comment' | 'write' | 'share'
+export type Perm = 'read' | 'download' | 'comment' | 'write' | 'manage' | 'share'
 export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null; changed?: number }
 export type Trashed = { id: string; path: string; name: string; is_dir: boolean; size: number; deleted: number; purge: boolean }
 export type Version = { id: string; size: number; created: number }

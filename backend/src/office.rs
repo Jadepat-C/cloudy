@@ -22,7 +22,7 @@ use sha2::Sha256;
 use uuid::Uuid;
 
 use crate::{
-    access::{self, COMMENT, DOWNLOAD, READ, WRITE, top_of},
+    access::{self, COMMENT, DOWNLOAD, MANAGE, READ, WRITE, top_of},
     activity,
     api::{App, Config},
     auth::{Auth, User},
@@ -495,7 +495,7 @@ pub async fn create(State(app): State<App>, Auth(u): Auth, Json(r): Json<NewReq>
         return Err(bad("bad_name"));
     }
     let folder = access::place(&app, &u, r.root, &r.path).await?;
-    access::require(&app, &u, &folder.path, WRITE).await?;
+    access::require(&app, &u, &folder.path, MANAGE).await?;
     access::fits(&app, &folder.path, blank.len() as u64, None).await?;
     let id = Uuid::new_v4().to_string();
     let file = app.lib.root.create_new(&format!("{TMP}/{id}"))?;

@@ -22,7 +22,7 @@ use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 use crate::{
-    access::{self, DOWNLOAD, WRITE},
+    access::{self, DOWNLOAD, MANAGE, WRITE},
     api::App,
     auth::{Auth, User},
     error::{AppResult, bad, not_found},
@@ -115,7 +115,7 @@ pub async fn save(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>, J
 /// otherwise into their own `folder`.
 async fn beside(app: &App, u: &User, n: &Node, tmp: &str, size: u64, folder: &str) -> AppResult<Json<Value>> {
     let parent = n.path.rsplit_once('/').map_or("", |p| p.0);
-    let beside = app.lib.get(&n.path).await.is_ok() && access::access(app, u, parent).await? & WRITE != 0;
+    let beside = app.lib.get(&n.path).await.is_ok() && access::access(app, u, parent).await? & MANAGE != 0;
     let wanted = if beside { n.path.clone() } else { format!("{}/{folder}/{}", u.username, n.name) };
     access::fits(app, &wanted, size, None).await?;
     let copy = app.lib.commit_copy(tmp, &wanted, "conflict").await?;

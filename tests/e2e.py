@@ -411,7 +411,7 @@ def office_and_news(alice):
     check("activity needs access", get(out, f"/api/activity/{doc}")[0] == 404)
 
     before = get(alice, "/api/notifications")[1]["unread"]
-    post(alice, f"/api/nodes/{folder}/shares", {"user": "oed", "perms": ["read", "download", "write"]})
+    post(alice, f"/api/nodes/{folder}/shares", {"user": "oed", "perms": ["read", "download", "write", "manage"]})
     for i in range(3): post(ed, "/api/move", {"root": folder, "from": "Renamed.docx" if i == 0 else f"n{i-1}.docx", "to": f"n{i}.docx"})
     news = get(alice, "/api/notifications")[1]
     check("others' changes to my files: one line", sum(i["kind"] == "changed" and i["actor"] == "oed" and i["name"] == "n2.docx" for i in news["items"]) == 1)
@@ -595,7 +595,7 @@ def custom_roles(alice):
     post(owner, f"/api/nodes/{folder}/shares", {"user": "rmid", "perms": ["read", "download", "share"]})
     other = person(alice, "rother")
     post(mid, f"/api/nodes/{folder}/shares", {"user": "rother", "role": rid})
-    check("changing the role changes what holders can do", post(alice, "/api/admin/roles", dict(role, id=rid, perms=["read", "download", "write"]))[0] == 200
+    check("changing the role changes what holders can do", post(alice, "/api/admin/roles", dict(role, id=rid, perms=["read", "download", "write", "manage"]))[0] == 200
           and write(guest, "new.txt") == 201)
     check("...but never beyond what the sharer could give", write(other, "other.txt") == 403)
     req("DELETE", f"/api/admin/roles/{rid}", cookie=alice)
@@ -813,7 +813,7 @@ def private_folder(alice):
           and open(f"{data}/files/vsso/{box}/keys.json").read() == keys)
 
 ROLES = {"viewonly": ["read"], "viewer": ["read", "download"], "editor": ["read", "download", "write"],
-         "manager": ["read", "download", "write", "share"]}
+         "manager": ["read", "download", "write", "manage"], "admin": ["read", "download", "write", "manage", "share"]}
 
 def sharing(alice):
     who = {r: person(alice, r) for r in ROLES}
@@ -825,7 +825,7 @@ def sharing(alice):
     for r, perms in ROLES.items():
         assert post(alice, f"/api/nodes/{root}/shares", {"user": r, "perms": perms})[0] == 200
     version = get(alice, f"/api/versions/{f}")[1][0]["id"]
-    ok = {"viewonly": "r", "viewer": "rd", "editor": "rdw", "manager": "rdws", "stranger": ""}
+    ok = {"viewonly": "r", "viewer": "rd", "editor": "rdw", "manager": "rdwm", "admin": "rdwms", "stranger": ""}
     for name, cookie in who.items():
         have = ok[name]
         def expect(label, status, need):
@@ -837,29 +837,31 @@ def sharing(alice):
         expect("folder zip", req("GET", f"/api/content?root={root}&path=", cookie=cookie)[0], "rd")
         expect("see versions", get(cookie, f"/api/versions/{f}")[0], "r")
         expect("download a version", req("GET", f"/api/versions/{f}/{version}/content", cookie=cookie)[0], "rd")
-        expect("new folder", post(cookie, "/api/folders", {"root": root, "path": "by-" + name})[0], "rw")
-        expect("upload", create(cookie, "up-" + name, 0, root)[0], "rw")
+        expect("new folder", post(cookie, "/api/folders", {"root": root, "path": "by-" + name})[0], "rm")
+        expect("upload", create(cookie, "up-" + name, 0, root)[0], "rm")
+        expect("upload over a file", create(cookie, "f.txt", 2, root)[0], "rw")
         expect("restore a version", post(cookie, f"/api/versions/{f}/{version}/restore")[0], "rw")
         upload(alice, "proj/mv-" + name, b"m")
-        expect("rename", post(cookie, "/api/move", {"root": root, "from": "mv-" + name, "to": "moved-" + name})[0], "rw")
+        expect("rename", post(cookie, "/api/move", {"root": root, "from": "mv-" + name, "to": "moved-" + name})[0], "rm")
         upload(alice, "proj/rm-" + name, b"r")
-        expect("delete", post(cookie, "/api/trash", {"root": root, "path": "rm-" + name})[0], "rw")
+        expect("delete", post(cookie, "/api/trash", {"root": root, "path": "rm-" + name})[0], "rm")
         expect("see who has access", get(cookie, f"/api/nodes/{root}/shares")[0], "rs")
         expect("make a public link", post(cookie, f"/api/nodes/{root}/links", {})[0], "rds")
         expect("grant access", post(cookie, f"/api/nodes/{root}/shares", {"user": "stranger", "perms": []})[0] if "s" not in have else 200, "rs")
-    check("the shared root can't be deleted by someone it is shared with", post(who["manager"], "/api/trash", {"root": root, "path": ""})[0] == 400)
+    check("the shared root can't be deleted by someone it is shared with", post(who["admin"], "/api/trash", {"root": root, "path": ""})[0] == 400)
     check("no way out of a shared folder", get(who["editor"], f"/api/files?root={root}&path=../private")[0] == 400)
     private = node_id(alice, "", "private")
     check("an id alone gives nothing", get(who["editor"], f"/api/files?root={private}")[0] == 404
           and post(who["editor"], f"/api/nodes/{private}/mark", {"favourite": True})[0] == 404)
     check("can't move someone's folder into one's own without download",
           post(who["viewonly"], "/api/move", {"root": root, "from": "f.txt", "to_home": True, "to": "stolen"})[0] == 403)
-    deleted = [t for t in get(who["editor"], "/api/trash")[1] if t["name"] == "rm-editor"]
-    check("an editor finds and restores what they deleted", len(deleted) == 1 and post(who["editor"], f"/api/trash/{deleted[0]['id']}/restore")[0] == 200)
+    deleted = [t for t in get(who["manager"], "/api/trash")[1] if t["name"] == "rm-manager"]
+    check("a manager finds and restores what they deleted", len(deleted) == 1 and post(who["manager"], f"/api/trash/{deleted[0]['id']}/restore")[0] == 200)
+    check("an editor sees no trash there", get(who["editor"], "/api/trash")[1] == [])
     upload(alice, "proj/keep-me", b"mine")
-    post(who["editor"], "/api/trash", {"root": root, "path": "keep-me"})
+    post(who["manager"], "/api/trash", {"root": root, "path": "keep-me"})
     seen = lambda cookie, name: next(t for t in get(cookie, "/api/trash")[1] if t["name"] == name)
-    for name in ["editor", "manager"]:
+    for name in ["manager", "admin"]:
         item = seen(who[name], "keep-me")
         check(f"{name}: can't destroy what is in someone else's trash", not item["purge"] and post(who[name], f"/api/trash/{item['id']}", method="DELETE")[0] == 403)
     item = seen(alice, "keep-me")
@@ -882,12 +884,12 @@ def sharing(alice):
     check("leaving the group removes it", get(who["stranger"], f"/api/files?root={private}")[0] == 404)
     s, team = post(alice, "/api/admin/teams", {"name": "Family"})
     check("team folder", s == 200 and os.path.isdir(f"{data}/files/Shared/Family"))
-    post(alice, f"/api/nodes/{team['id']}/shares", {"user": "viewer", "perms": ROLES["editor"]})
+    post(alice, f"/api/nodes/{team['id']}/shares", {"user": "viewer", "perms": ROLES["manager"]})
     s, loc = create(who["viewer"], "photo.txt", 5, team["id"])
     check("members add to a team folder", send(who["viewer"], loc, 0, b"photo")[0] == 204 and open(f"{data}/files/Shared/Family/photo.txt", "rb").read() == b"photo")
     check("outsiders don't", get(who["stranger"], f"/api/files?root={team['id']}")[0] == 404)
     # its own file and a passing manager: what follows counts the folder's size and who is in it
-    post(alice, f"/api/nodes/{team['id']}/shares", {"user": "manager", "perms": ROLES["manager"]})
+    post(alice, f"/api/nodes/{team['id']}/shares", {"user": "manager", "perms": ROLES["admin"]})
     s, loc = create(who["viewer"], "gone.txt", 4, team["id"])
     send(who["viewer"], loc, 0, b"gone")
     post(who["viewer"], "/api/trash", {"root": team["id"], "path": "gone.txt"})
@@ -943,7 +945,7 @@ def hand_over(alice):
     upload(alice, "lent/tree/deep/a.txt", b"deep one"); upload(alice, "lent/dav.txt", b"over dav")
     upload(alice, "lent/mine.txt", b"one"); upload(alice, "lent/mine.txt", b"two")
     lent, plan = node_id(alice, "", "lent"), node_id(alice, "lent", "plan.txt")
-    post(alice, f"/api/nodes/{lent}/shares", {"user": "taker", "perms": ["read", "download", "write"]})
+    post(alice, f"/api/nodes/{lent}/shares", {"user": "taker", "perms": ["read", "download", "write", "manage"]})
     post(alice, f"/api/nodes/{plan}/shares", {"user": "taker", "perms": ["read"]})
     take = lambda name, to=None, **more: post(bob, "/api/move", {"root": lent, "from": name, "to_home": True, "to": to or name, **more})
     trashed = lambda who: {t["name"]: t for t in get(who, "/api/trash")[1]}
@@ -989,7 +991,7 @@ def twice_at_once(alice):
     """A repeated request (a retry, a double click) while the first is still copying destroys nothing."""
     bob = person(alice, "doubler")
     post(alice, "/api/folders", {"path": "raced"}); raced = node_id(alice, "", "raced")
-    post(alice, f"/api/nodes/{raced}/shares", {"user": "doubler", "perms": ["read", "download", "write"]})
+    post(alice, f"/api/nodes/{raced}/shares", {"user": "doubler", "perms": ["read", "download", "write", "manage"]})
     wrong = []
     for i in range(12):
         name, body = f"r{i}.bin", os.urandom(2_000_000)
@@ -1133,7 +1135,7 @@ def locking(alice):
     inner, keep, a = node_id(alice, "keep", "inner"), node_id(alice, "", "keep"), node_id(alice, "keep/inner", "a.txt")
     lock = lambda who, n, on=True: post(who, f"/api/nodes/{n}/lock", {"locked": on})[0]
     home = f"{data}/files/alice"
-    post(alice, f"/api/nodes/{keep}/shares", {"user": "locker", "perms": ["read", "download", "write"]})
+    post(alice, f"/api/nodes/{keep}/shares", {"user": "locker", "perms": ["read", "download", "write", "manage"]})
     check("an editor can't lock", lock(bob, a) == 403)
     check("the owner locks a folder", lock(alice, inner) == 200 and next(n for n in listing(alice, "keep") if n["name"] == "inner")["locked"])
     trash = lambda who, **r: post(who, "/api/trash", r)[0]
@@ -1181,7 +1183,7 @@ def view_only(alice):
     gone = next(t for t in get(alice, "/api/trash")[1] if t["name"] == "gone.txt")
     check("nothing restored into it", post(alice, f"/api/trash/{gone['id']}/restore")[0] == 409)
     check("still readable", req("GET", "/api/content?path=frozen/a.txt", cookie=alice)[1] == b"two")
-    post(alice, f"/api/nodes/{frozen}/shares", {"user": "viewing", "perms": ["read", "download", "write", "share"]})
+    post(alice, f"/api/nodes/{frozen}/shares", {"user": "viewing", "perms": ["read", "download", "write", "manage", "share"]})
     check("an editor can only look", get(bob, f"/api/files?root={frozen}")[1]["perms"] == ["read", "download", "share"] and create(bob, "y.txt", 1, frozen)[0] == 409)
     pw = post(alice, "/api/me/app-passwords", {"name": "view"})[1]["password"]
     auth = {"Authorization": "Basic " + base64.b64encode(f"alice:{pw}".encode()).decode()}
@@ -1211,22 +1213,16 @@ def links(alice):
     check("download: looks and downloads", said(got["download"]) == (200, 200, 403))
     check("upload only: adds and sees nothing", said(got["upload"]) == (403, 403, 201) and put(got["upload"], "n", "sub") == 403)
     check("download and upload: all three", said(got["contribute"]) == (200, 200, 201) and put(got["contribute"], "c.txt", "sub") == 201)
-    change = lambda base, what, **body: post(None, f"{base}/{what}", body)[0]
-    check("only an edit link renames, deletes, makes folders", all(change(got[l], "delete", path="a.txt") == 403 and change(got[l], "rename", path="a.txt", name="z") == 403
-          and change(got[l], "folder", path="", name="nf") == 403 for l in ["view", "download", "upload", "contribute"]))
+    check("an edit link looks and downloads, and adds nothing", said(got["edit"]) == (200, 200, 403))
+    check("no link renames, deletes or makes folders", all(post(None, f"{got[l]}/{what}", {"path": "a.txt", "name": "z"})[0] in (404, 405) for l in got for what in ["delete", "rename", "folder"]))
     edit = got["edit"]
-    check("edit: folder, rename, delete", change(edit, "folder", path="", name="nf") == 200 and change(edit, "rename", path="a.txt", name="renamed.txt") == 200
-          and change(edit, "delete", path="sub/c.txt") == 200)
-    check("...what is deleted is in the owner's trash", any(t["name"] == "c.txt" for t in get(alice, "/api/trash")[1]))
-    check("never the linked folder itself, nor outside it", change(edit, "delete", path="") == 403 and change(edit, "rename", path="", name="x") == 403
-          and change(edit, "delete", path="../shared") == 404 and change(edit, "rename", path="nf", name="../out") == 400 and put(edit, "x", "../") == 404)
-    node = node_id(alice, "shared", "renamed.txt")
-    post(alice, f"/api/nodes/{node}/lock", {"locked": True})
-    check("a lock holds visitors back too", change(edit, "delete", path="renamed.txt") == 409)
+    info = lambda base: json.loads(req("GET", base)[1])
+    check("what each may do is said", [(info(got[l])["write"], info(got[l])["add"]) for l in ["view", "download", "upload", "contribute", "edit"]]
+          == [(False, False), (False, False), (False, True), (False, True), (True, False)])
+    check("nothing outside the link", put(got["contribute"], "x", "../") == 404 and req("GET", f"{edit}/content?path=../shared")[0] == 404)
     post(alice, f"/api/nodes/{root}/lock", {"locked": True, "view_only": True})
-    info = req("GET", edit)
-    check("view only: the link still opens, without writing", info[0] == 200 and json.loads(info[1])["write"] is False and said(edit)[:1] == (200,)
-          and put(edit, "no.txt") == 409 and change(edit, "folder", path="", name="no") == 409 and change(edit, "delete", path="sub/b.txt") == 409)
+    check("view only: the links still open, without writing", info(edit)["write"] is False and info(got["contribute"])["add"] is False
+          and said(edit)[:2] == (200, 200) and put(got["contribute"], "no.txt") == 409)
     post(alice, f"/api/nodes/{root}/lock", {"locked": False})
     f = node_id(alice, "shared/sub", "b.txt")
     check("a single file can't be uploaded to, a text file not edited", make("contribute", f)[0] == 400 and make("upload", f)[0] == 400 and make("edit", f)[0] == 400
@@ -1246,6 +1242,24 @@ def links(alice):
     check("...and it still asks for the password", json.loads(req("GET", named)[1]) == {"locked": True} and req("GET", f"{named}/content")[0] == 401)
     for l in listed(): post(alice, f"/api/links/{l['id']}", method="DELETE")
     check("removed links stop working", req("GET", edit)[0] == 404)
+
+def levels(alice):
+    """"Can edit" changes what is in files, and nothing about which files there are."""
+    ed = person(alice, "lvledit")
+    for p in ["lv", "lv/sub"]: post(alice, "/api/folders", {"path": p})
+    upload(alice, "lv/a.txt", b"one")
+    root = node_id(alice, "", "lv")
+    post(alice, f"/api/nodes/{root}/shares", {"user": "lvledit", "perms": ["read", "download", "comment", "write"]})
+    pw = post(ed, "/api/me/app-passwords", {"name": "lv"})[1]["password"]
+    auth = {"Authorization": "Basic " + base64.b64encode(f"lvledit:{pw}".encode()).decode()}
+    dav = lambda m, p, body=None, **h: req(m, "/dav/" + p, body, headers={**auth, **h}, origin=None)[0]
+    top = next(h for h in ["Shared with me/lv", "lv (alice)", "lv"] if dav("GET", urllib.parse.quote(h) + "/a.txt") == 200)
+    top = urllib.parse.quote(top)
+    check("can edit: overwrites over WebDAV", dav("PUT", f"{top}/a.txt", b"two") in (201, 204) and open(f"{data}/files/alice/lv/a.txt").read() == "two")
+    check("...and creates nothing", [dav("PUT", f"{top}/new.txt", b"x"), dav("MKCOL", f"{top}/dir"), dav("DELETE", f"{top}/a.txt"),
+          dav("MOVE", f"{top}/a.txt", Destination=f"/dav/{top}/b.txt"), dav("COPY", f"{top}/a.txt", Destination=f"/dav/{top}/c.txt"),
+          dav("LOCK", f"{top}/l.txt", b'<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>')] == [403] * 6)
+    check("...on disk too", sorted(os.listdir(f"{data}/files/alice/lv")) == ["a.txt", "sub"])
 
 def webdav(alice):
     pw = post(alice, "/api/me/app-passwords", {"name": "test"})[1]["password"]
@@ -1301,7 +1315,7 @@ def webdav(alice):
     shared = "Shared%20with%20me/davdir/"
     check("dav: shared folder is there", b"davdir" in as_bob("PROPFIND", "Shared%20with%20me/", h={"Depth": "1"})[1] and as_bob("GET", shared + "a.txt")[1] == b"four")
     post(alice, "/api/folders", {"path": "davrw"}); upload(alice, "davrw/theirs.txt", b"alices")
-    post(alice, f"/api/nodes/{node_id(alice, '', 'davrw')}/shares", {"user": "davbob", "perms": ["read", "download", "write"]})
+    post(alice, f"/api/nodes/{node_id(alice, '', 'davrw')}/shares", {"user": "davbob", "perms": ["read", "download", "write", "manage"]})
     as_bob("PUT", "mine.txt", b"bobs")
     check("dav: moving someone's file over one's own", as_bob("MOVE", "Shared%20with%20me/davrw/theirs.txt", h={"Destination": "/dav/mine.txt"})[0] == 204)
     check("dav: ...leaves the owner a copy in the trash", len(in_trash("theirs.txt")) == 1)
@@ -1431,6 +1445,7 @@ try:
     locking(alice)
     view_only(alice)
     links(alice)
+    levels(alice)
     twice_at_once(alice)
     no_flood(alice)
     webdav(alice)

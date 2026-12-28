@@ -20,7 +20,7 @@ export function FolderPicker({ title, onPick, onClose, error }: { title: string;
         if (stale) return
         setFolders([
           ...listing.entries.filter((n) => n.is_dir).map((n) => ({ root: at.root, path: n.path, name: n.name })),
-          ...shared.filter((s) => s.is_dir && s.perms.includes('write')).map((s) => ({ root: s.root, path: '', name: `${s.name} (shared)` })),
+          ...shared.filter((s) => s.is_dir && s.perms.includes('manage')).map((s) => ({ root: s.root, path: '', name: `${s.name} (shared)` })),
         ])
         setProblem('')
       },

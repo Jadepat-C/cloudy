@@ -13,20 +13,22 @@ export const ROLES: { name: string; perms: Perm[] }[] = [
   { name: 'Can view', perms: ['read', 'download'] },
   { name: 'Can comment', perms: ['read', 'download', 'comment'] },
   { name: 'Can edit', perms: ['read', 'download', 'comment', 'write'] },
-  { name: 'Can manage', perms: ['read', 'download', 'comment', 'write', 'share'] },
+  { name: 'Can manage', perms: ['read', 'download', 'comment', 'write', 'manage'] },
+  { name: 'Admin', perms: ['read', 'download', 'comment', 'write', 'manage', 'share'] },
 ]
 const ABOUT = [
   'See files in the browser. No download button and no changes.',
   'See and download. No changes.',
   'See, download and leave comments in documents.',
-  'All of the above, and change, add, rename, move and delete.',
-  'All of “Can edit”, and share it with others and make public links. In team folders also lock and delete for good.',
+  'Also change what is inside files. No adding, renaming, moving or deleting.',
+  'Also add, rename, move and delete.',
+  'All of “Can manage”, and share with others and make public links; in team folders also lock and delete for good. Admin of this item only, not of Cloudy.',
 ]
-const RIGHTS: Record<Perm, string> = { read: 'see', download: 'download', comment: 'comment', write: 'change, add and delete', share: 'share' }
+const RIGHTS: Record<Perm, string> = { read: 'see', download: 'download', comment: 'comment', write: 'change what is in files', manage: 'add, rename, move and delete', share: 'share' }
 
 /** What a public link can allow, for this item. */
 function levels(node: { name: string; is_dir?: boolean }): Option[] {
-  const change = node.is_dir ? 'See, download, add, rename, delete and edit documents.' : 'See, download and change this document.'
+  const change = node.is_dir ? 'See, download and edit the documents inside. Nothing is added, renamed or deleted.' : 'See, download and change this document.'
   return [
     { value: 'view', label: 'View only', about: 'Look in the browser. No download button.' },
     { value: 'download', label: 'View and download', about: 'Look and download. No changes.' },
@@ -36,11 +38,11 @@ function levels(node: { name: string; is_dir?: boolean }): Option[] {
           { value: 'upload', label: 'Upload only', about: 'Add files. Can’t see what’s inside.' },
         ]
       : []),
-    ...(node.is_dir || (isOffice(node.name) && /\.(docx|xlsx|pptx)$/i.test(node.name)) ? [{ value: 'edit', label: 'Edit', about: `${change} Anyone with the link can do this.` }] : []),
+    ...(node.is_dir || (isOffice(node.name) && /\.(docx|xlsx|pptx)$/i.test(node.name)) ? [{ value: 'edit', label: 'Can edit', about: `${change} Anyone with the link can do this.` }] : []),
   ]
 }
 // by the strongest right held: editing includes commenting, whether or not it was written down
-const roleIndex = (perms: Perm[]) => (perms.includes('share') ? 4 : perms.includes('write') ? 3 : perms.includes('comment') ? 2 : perms.includes('download') ? 1 : 0)
+const roleIndex = (perms: Perm[]) => (perms.includes('share') ? 5 : perms.includes('manage') ? 4 : perms.includes('write') ? 3 : perms.includes('comment') ? 2 : perms.includes('download') ? 1 : 0)
 
 type Who = { kind: 'user' | 'group'; name: string }
 

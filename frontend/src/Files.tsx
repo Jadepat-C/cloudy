@@ -106,7 +106,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
   // only what is on screen can be acted on
   const selected = nodes.filter((n) => chosen.has(n.id))
   const rows = useVirtualizer({ count: nodes.length, getScrollElement: () => scroller.current, estimateSize: () => 52, overscan: 10 })
-  const can = (p: 'write' | 'download' | 'share') => listing?.perms.includes(p) ?? false
+  const can = (p: 'write' | 'manage' | 'download' | 'share') => listing?.perms.includes(p) ?? false
   const preview = (n: Node) => setOpen({ ...n, root, download: can('download') })
   // a document's thumbnail is for the list only: there is no viewing it here
   const viewable = (n: Node) => !n.is_dir && ((n.thumb && !isOffice(n.name)) || (can('download') && !!fileKind(n.name)))
@@ -166,9 +166,9 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     { label: 'Tags', icon: Tag, onSelect: () => setTagging([n]) },
     { label: 'Details', icon: Info, onSelect: () => setPanel({ view: 'details', node: n }) },
     ...(listing?.may_lock ? locks(n) : []),
-    can('write') && !held(n) && { label: 'Rename', icon: Pencil, onSelect: () => void rename(n) },
-    can('write') && !held(n) && { label: 'Move', icon: FolderInput, onSelect: () => (setMoveError(''), setMoving([n])) },
-    can('write') && !held(n) && { label: 'Delete', icon: Trash2, danger: true, onSelect: () => void remove(root, [n], load) },
+    can('manage') && !held(n) && { label: 'Rename', icon: Pencil, onSelect: () => void rename(n) },
+    can('manage') && !held(n) && { label: 'Move', icon: FolderInput, onSelect: () => (setMoveError(''), setMoving([n])) },
+    can('manage') && !held(n) && { label: 'Delete', icon: Trash2, danger: true, onSelect: () => void remove(root, [n], load) },
   ]
 
   const create: MenuItem[] = [
@@ -182,8 +182,8 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
   // a right-click on one of several selected rows is about all of them
   const forSelected: MenuItem[] = [
     { label: `Tags for ${selected.length} items`, icon: Tag, onSelect: () => setTagging(selected) },
-    can('write') && { label: `Move ${selected.length} items`, icon: FolderInput, onSelect: () => (setMoveError(''), setMoving(selected)) },
-    can('write') && { label: `Delete ${selected.length} items`, icon: Trash2, danger: true, onSelect: () => (setChosen(new Set()), void remove(root, selected, load)) },
+    can('manage') && { label: `Move ${selected.length} items`, icon: FolderInput, onSelect: () => (setMoveError(''), setMoving(selected)) },
+    can('manage') && { label: `Delete ${selected.length} items`, icon: Trash2, danger: true, onSelect: () => (setChosen(new Set()), void remove(root, selected, load)) },
   ]
   // and on the space around the rows, about the folder
   const forFolder: MenuItem[] = [{ label: 'Upload files', icon: Upload, onSelect: () => picker.current?.click() }, ...create.map((i) => i && (i.label === 'Folder' ? { ...i, label: 'New folder' } : i.label === 'Upload a folder' ? i : { ...i, label: `New ${i.label.toLowerCase()}` }))]
@@ -212,7 +212,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     <section
       className={`sheet flex min-h-0 flex-1 flex-col ${dragging ? '!border-accent ring-2 ring-accent' : ''}`}
       onDragOver={(e) => {
-        if (!can('write') || !fromComputer(e)) return
+        if (!can('manage') || !fromComputer(e)) return
         e.preventDefault()
         setDragging(true)
       }}
@@ -221,20 +221,20 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
       onDropCapture={() => setDragging(false)}
       onDrop={(e) => {
         e.preventDefault()
-        if (can('write') && fromComputer(e)) dropped(e.dataTransfer).then((files) => addUploads(files, root, dir), fail)
+        if (can('manage') && fromComputer(e)) dropped(e.dataTransfer).then((files) => addUploads(files, root, dir), fail)
       }}
     >
       <header className="flex min-h-14 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
         <nav className="flex min-w-0 flex-1 basis-full flex-wrap items-baseline gap-x-1.5 sm:basis-48" aria-label="Folder">
           {crumbs.slice(0, -1).map((c, i) => (
-            <Crumb key={c.href} root={root} path={parts.slice(0, i).join('/')} name={c.name} href={c.href} enabled={can('write')} />
+            <Crumb key={c.href} root={root} path={parts.slice(0, i).join('/')} name={c.name} href={c.href} enabled={can('manage')} />
           ))}
           <h1 className="min-w-0 truncate text-xl font-semibold">
             <a href={crumbs.at(-1)!.href}>{crumbs.at(-1)!.name}</a>
           </h1>
         </nav>
         <input className="field !w-auto min-w-0 flex-1 !py-1.5 !text-sm sm:!w-44 sm:flex-none" type="search" placeholder="Filter this folder" aria-label="Filter by name" value={filter} onChange={(e) => setFilter(e.target.value)} />
-        {can('write') && (
+        {can('manage') && (
           <>
             <Menu label="New" className="btn" items={create}>
               <Plus size={16} /> New
@@ -269,7 +269,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
           <button className="btn !py-1" onClick={() => setTagging(selected)}>
             <Tag size={15} /> Tags
           </button>
-          {can('write') && (
+          {can('manage') && (
             <>
               <button className="btn !py-1" onClick={() => (setMoveError(''), setMoving(selected))}>
                 <FolderInput size={15} /> Move
@@ -295,12 +295,12 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
           {error}
         </p>
       )}
-      <div ref={scroller} className="min-h-0 flex-1 overflow-auto" data-context={can('write') || undefined}>
-        {can('write') && <Menu label="In this folder" className="hidden" items={forFolder} />}
+      <div ref={scroller} className="min-h-0 flex-1 overflow-auto" data-context={can('manage') || undefined}>
+        {can('manage') && <Menu label="In this folder" className="hidden" items={forFolder} />}
         {!listing && !error && <p className="p-4 text-muted">Loading…</p>}
         {listing && nodes.length === 0 && (
           <Empty icon={FolderOpen} title={filter ? 'No names match.' : 'Nothing here yet.'}>
-            {filter ? 'The search box at the top also looks inside files and other folders.' : can('write') ? 'Drop files here, or use Upload. New makes a folder.' : null}
+            {filter ? 'The search box at the top also looks inside files and other folders.' : can('manage') ? 'Drop files here, or use Upload. New makes a folder.' : null}
           </Empty>
         )}
         <div style={{ height: rows.getTotalSize(), position: 'relative' }}>
@@ -308,7 +308,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
             const n = nodes[v.index]
             if (!n) return null
             const name = `min-w-0 truncate text-left hover:underline ${n.is_dir ? 'font-medium' : ''}`
-            const movable = can('write') && !isPrivate(n)
+            const movable = can('manage') && !isPrivate(n)
             return (
               <Row
                 key={n.id}
@@ -405,7 +405,7 @@ function Crumb({ root, path, name, href, enabled }: { root: string | null; path:
 }
 
 /** Beside the files: tags, earlier versions and what happened. */
-function Details({ node, tags, onTags, can, onClose, onChanged }: { node: Node; tags: string[]; onTags: () => void; can: (p: 'write' | 'download' | 'share') => boolean; onClose: () => void; onChanged: () => void }) {
+function Details({ node, tags, onTags, can, onClose, onChanged }: { node: Node; tags: string[]; onTags: () => void; can: (p: 'write' | 'manage' | 'download' | 'share') => boolean; onClose: () => void; onChanged: () => void }) {
   const [versions, setVersions] = useState<Version[] | null>(null)
 
   const load = useCallback(() => {

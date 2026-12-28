@@ -5,7 +5,7 @@
 //!   download    and download
 //!   upload      add files to a folder, seeing nothing
 //!   contribute  look, download and add; nothing is replaced
-//!   edit        and rename, delete (to the owner's trash) and edit documents
+//!   edit        look, download and edit documents; nothing is added, renamed or deleted
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -24,7 +24,7 @@ use std::os::unix::fs::FileExt;
 use uuid::Uuid;
 
 use crate::{
-    access::{self, DOWNLOAD, READ, SHARE, WRITE},
+    access::{self, DOWNLOAD, MANAGE, READ, SHARE, WRITE},
     api::App,
     auth::{token_hash, verify_password},
     error::{AppError, AppResult, bad, forbidden, not_found, unauthorized},
@@ -42,7 +42,9 @@ pub fn rights(level: &str) -> u8 {
     match level {
         "view" => READ,
         "download" => READ | DOWNLOAD,
-        "upload" => WRITE,
+        "upload" => MANAGE,
+        "contribute" => READ | DOWNLOAD | MANAGE,
+        // as far as "Can edit": change what is in files, not which files there are
         _ => READ | DOWNLOAD | WRITE,
     }
 }
@@ -128,7 +130,7 @@ pub async fn info(State(app): State<App>, Path(token): Path<String>, headers: He
     let thumb = !node.is_dir && have & READ != 0 && index::with_thumbnail(&app, &[node.id]).await?.contains(&node.id);
     Ok(Json(json!({
         "locked": false, "name": node.name, "is_dir": node.is_dir, "size": node.size, "access": link.access,
-        "write": have & WRITE != 0, "office": app.office.is_some(), "thumb": thumb, "held": app.lib.held(&node.path).await?,
+        "write": have & WRITE != 0, "add": have & MANAGE != 0, "office": app.office.is_some(), "thumb": thumb,
     })))
 }
 
@@ -197,11 +199,10 @@ pub async fn list(State(app): State<App>, Path(token): Path<String>, Query(q): Q
     let thumbs = index::with_thumbnail(&app, &ids).await?;
     let mut out = Vec::new();
     for n in entries {
-        out.push(json!({ "path": format!("{base}{}", n.name), "name": n.name, "is_dir": n.is_dir, "size": n.size,
-                         "thumb": thumbs.contains(&n.id), "held": app.lib.held(&n.path).await? }));
+        out.push(json!({ "path": format!("{base}{}", n.name), "name": n.name, "is_dir": n.is_dir, "size": n.size, "thumb": thumbs.contains(&n.id) }));
     }
-    let write = may(&app, &link, &maker, &dir.path).await? & WRITE != 0;
-    Ok(Json(json!({ "entries": out, "write": write })))
+    let add = may(&app, &link, &maker, &dir.path).await? & MANAGE != 0;
+    Ok(Json(json!({ "entries": out, "add": add })))
 }
 
 pub async fn content(State(app): State<App>, Path(token): Path<String>, Query(q): Query<At>, headers: HeaderMap) -> AppResult<Response> {
@@ -243,7 +244,7 @@ pub struct Named {
 /// One file as the request body. Never replaces anything: a taken name gets a number.
 pub async fn upload(State(app): State<App>, Path(token): Path<String>, Query(q): Query<Named>, headers: HeaderMap, body: Body) -> AppResult<Response> {
     crate::activity::set_actor(None, "public link");
-    let (link, dir, _) = inside(&app, &token, &headers, &q.path, WRITE).await?;
+    let (link, dir, _) = inside(&app, &token, &headers, &q.path, MANAGE).await?;
     // an upload-only visitor can't see folders, so can't pick one
     if !dir.is_dir || (link.access == "upload" && !q.path.is_empty()) {
         return Err(forbidden());
@@ -282,43 +283,4 @@ pub async fn upload(State(app): State<App>, Path(token): Path<String>, Query(q):
     }
     result?;
     Ok(StatusCode::CREATED.into_response())
-}
-
-/// Renaming and deleting are for edit links, and never of the linked item itself.
-async fn changeable(app: &App, token: &str, headers: &HeaderMap, rel: &str) -> AppResult<Node> {
-    crate::activity::set_actor(None, "public link");
-    let (link, n, _) = inside(app, token, headers, rel, WRITE).await?;
-    if link.access != "edit" || rel.is_empty() {
-        return Err(forbidden());
-    }
-    Ok(n)
-}
-
-pub async fn new_folder(State(app): State<App>, Path(token): Path<String>, headers: HeaderMap, Json(r): Json<Named>) -> AppResult<Json<Value>> {
-    crate::activity::set_actor(None, "public link");
-    let (link, dir, _) = inside(&app, &token, &headers, &r.path, WRITE).await?;
-    if link.access != "edit" || !dir.is_dir {
-        return Err(forbidden());
-    }
-    if !valid_name(&r.name) {
-        return Err(bad("bad_name"));
-    }
-    app.lib.mkdir(&format!("{}/{}", dir.path, r.name)).await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-pub async fn rename(State(app): State<App>, Path(token): Path<String>, headers: HeaderMap, Json(r): Json<Named>) -> AppResult<Json<Value>> {
-    let n = changeable(&app, &token, &headers, &r.path).await?;
-    if !valid_name(&r.name) {
-        return Err(bad("bad_name"));
-    }
-    let folder = n.path.rsplit_once('/').map_or("", |p| p.0);
-    app.lib.rename(&n.path, &format!("{folder}/{}", r.name)).await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-pub async fn delete(State(app): State<App>, Path(token): Path<String>, headers: HeaderMap, Json(r): Json<At>) -> AppResult<Json<Value>> {
-    let n = changeable(&app, &token, &headers, &r.path).await?;
-    app.lib.trash(&n.path).await?;
-    Ok(Json(json!({ "ok": true })))
 }

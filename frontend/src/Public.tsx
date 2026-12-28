@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { ArrowUp, Download, FolderPlus, Pencil, Trash2, Upload, X } from 'lucide-react'
-import { api, ApiError, errorText, fail, size } from './api'
+import { ArrowUp, Download, Upload, X } from 'lucide-react'
+import { api, ApiError, errorText, size } from './api'
 import { Editor } from './Editor'
 import { FileMark } from './FileMark'
-import { ask, confirmAsk, Dialog } from './ui'
+import { Dialog } from './ui'
 
 type Level = 'view' | 'download' | 'upload' | 'contribute' | 'edit'
-type Info = { locked: boolean; name: string; is_dir: boolean; size: number; access: Level; write: boolean; office: boolean; thumb: boolean; held: boolean }
-type Entry = { path: string; name: string; is_dir: boolean; size: number; thumb: boolean; held: boolean }
-type Listed = { entries: Entry[]; write: boolean }
+type Info = { locked: boolean; name: string; is_dir: boolean; size: number; access: Level; write: boolean; add: boolean; office: boolean; thumb: boolean }
+type Entry = { path: string; name: string; is_dir: boolean; size: number; thumb: boolean }
+type Listed = { entries: Entry[]; add: boolean }
 
 const DOCUMENT = /\.(docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|pdf)$/i
 const at = (path: string) => `path=${encodeURIComponent(path)}`
@@ -79,7 +79,7 @@ export function Public({ token }: { token: string }) {
                   )}
                 </div>
                 {!info.is_dir && !downloads && !whole && <p className="text-sm text-muted">This file has no preview, and this link doesn't allow downloading it.</p>}
-                {info.is_dir && <Browse token={token} access={info.access} downloads={!!downloads} opener={opener} />}
+                {info.is_dir && <Browse token={token} downloads={!!downloads} opener={opener} />}
               </>
             )}
           </>
@@ -94,41 +94,22 @@ export function Public({ token }: { token: string }) {
   )
 }
 
-function Browse({ token, access, downloads, opener }: { token: string; access: Level; downloads: boolean; opener: (path: string, name: string, thumb: boolean) => (() => void) | null }) {
+function Browse({ token, downloads, opener }: { token: string; downloads: boolean; opener: (path: string, name: string, thumb: boolean) => (() => void) | null }) {
   const [dir, setDir] = useState('')
-  const [listed, setListed] = useState<Listed>({ entries: [], write: false })
-  const load = useCallback(() => void api<Listed>(`/public/${token}/files?${at(dir)}`).then(setListed, () => setListed({ entries: [], write: false })), [token, dir])
+  const [listed, setListed] = useState<Listed>({ entries: [], add: false })
+  const load = useCallback(() => void api<Listed>(`/public/${token}/files?${at(dir)}`).then(setListed, () => setListed({ entries: [], add: false })), [token, dir])
   useEffect(load, [load])
-  const changes = access === 'edit' && listed.write
-  const act = (what: string, body: object) => api(`/public/${token}/${what}`, body).then(load, fail)
-
-  async function rename(n: Entry) {
-    const name = await ask('Rename', { value: n.name, action: 'Rename', stem: !n.is_dir })
-    if (name && name !== n.name) await act('rename', { path: n.path, name })
-  }
-  async function remove(n: Entry) {
-    if (await confirmAsk(`Delete “${n.name}”?`, { body: 'It goes to the owner’s trash.', action: 'Delete', danger: true })) await act('delete', { path: n.path })
-  }
-  async function folder() {
-    const name = await ask('New folder', { action: 'Create' })
-    if (name) await act('folder', { path: dir, name })
-  }
 
   return (
     <div className="mt-3 border-t border-line pt-2">
-      {(dir || listed.write) && (
+      {(dir || listed.add) && (
         <div className="mb-1 flex flex-wrap items-start gap-2">
           {dir && (
             <button className="btn" onClick={() => setDir(dir.split('/').slice(0, -1).join('/'))}>
               <ArrowUp size={15} /> Up
             </button>
           )}
-          {listed.write && <Send token={token} path={dir} onSent={load} />}
-          {changes && (
-            <button className="btn" onClick={() => void folder()}>
-              <FolderPlus size={15} /> New folder
-            </button>
-          )}
+          {listed.add && <Send token={token} path={dir} onSent={load} />}
         </div>
       )}
       <ul className="max-h-96 overflow-auto">
@@ -157,16 +138,6 @@ function Browse({ token, access, downloads, opener }: { token: string; access: L
                 <a className="btn-icon" href={address} download aria-label={`Download ${n.name}`} title="Download">
                   <Download size={15} />
                 </a>
-              )}
-              {changes && !n.held && (
-                <>
-                  <button className="btn-icon" aria-label={`Rename ${n.name}`} title="Rename" onClick={() => void rename(n)}>
-                    <Pencil size={15} />
-                  </button>
-                  <button className="btn-icon" aria-label={`Delete ${n.name}`} title="Delete" onClick={() => void remove(n)}>
-                    <Trash2 size={15} />
-                  </button>
-                </>
               )}
             </li>
           )
