@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 [ -e .env ] && { echo ".env already exists; nothing changed" >&2; exit 1; }
 random() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
 read -rp "Web address people will use (e.g. https://cloud.example.com): " origin
+echo "The files folder is closed to other accounts, so give Cloudy one of its own, not the top of a shared disk."
 read -rp "Folder for files [./data]: " data
 data=${data:-./data}
 read -rp "Address for the document editor (e.g. https://office.example.com), blank for none: " office

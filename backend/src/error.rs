@@ -63,6 +63,8 @@ impl From<LibError> for AppError {
             LibError::Exists => conflict("already_exists"),
             LibError::BadName => bad("bad_name"),
             LibError::Private => bad("private_folder"),
+            LibError::Locked => conflict("locked"),
+            LibError::ViewOnly => conflict("view_only"),
             LibError::NotMounted => AppError::Code(StatusCode::SERVICE_UNAVAILABLE, "not_mounted"),
             LibError::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => {
                 AppError::Code(StatusCode::PAYLOAD_TOO_LARGE, "storage_full")

@@ -1118,6 +1118,75 @@ def recently(alice):
     check("what is shared with one shows, nothing else", sorted(names(bob)) == ["renamed.txt", "shared.txt"])
     check("saying whose it is", {n["name"]: n.get("owner", "mine") for n in get(bob, "/api/recent")[1]} == {"renamed.txt": "mine", "shared.txt": "alice"})
 
+def locking(alice):
+    bob = person(alice, "locker")
+    for p in ["keep", "keep/inner", "keep/inner/deep", "loose"]: post(alice, "/api/folders", {"path": p})
+    upload(alice, "keep/inner/a.txt", b"one"); upload(alice, "loose/b.txt", b"b")
+    inner, keep, a = node_id(alice, "keep", "inner"), node_id(alice, "", "keep"), node_id(alice, "keep/inner", "a.txt")
+    lock = lambda who, n, on=True: post(who, f"/api/nodes/{n}/lock", {"locked": on})[0]
+    home = f"{data}/files/alice"
+    post(alice, f"/api/nodes/{keep}/shares", {"user": "locker", "perms": ["read", "download", "write"]})
+    check("an editor can't lock", lock(bob, a) == 403)
+    check("the owner locks a folder", lock(alice, inner) == 200 and next(n for n in listing(alice, "keep") if n["name"] == "inner")["locked"])
+    trash = lambda who, **r: post(who, "/api/trash", r)[0]
+    move = lambda who, **r: post(who, "/api/move", r)[0]
+    check("it can't be deleted or moved, not even by the owner", trash(alice, path="keep/inner") == 409 and move(alice, **{"from": "keep/inner", "to": "elsewhere"}) == 409)
+    check("nor what is inside it", trash(alice, path="keep/inner/a.txt") == 409 and move(alice, **{"from": "keep/inner/a.txt", "to": "a.txt"}) == 409
+          and move(alice, **{"from": "keep/inner/deep", "to": "keep/inner/deeper"}) == 409)
+    check("nor the folder around it", trash(alice, path="keep") == 409 and move(alice, **{"from": "keep", "to": "kept"}) == 409)
+    check("nor by an editor, or taken to their own", trash(bob, root=keep, path="inner") == 409 and move(bob, root=keep, **{"from": "inner", "to_home": True, "to": "mine"}) == 409
+          and not os.path.exists(f"{data}/files/locker/mine"))
+    check("everything is still there", open(f"{home}/keep/inner/a.txt").read() == "one" and os.path.isdir(f"{home}/keep/inner/deep"))
+    upload(alice, "keep/inner/a.txt", b"two")
+    check("its content can still change", open(f"{home}/keep/inner/a.txt").read() == "two")
+    pw = post(alice, "/api/me/app-passwords", {"name": "lock"})[1]["password"]
+    auth = {"Authorization": "Basic " + base64.b64encode(f"alice:{pw}".encode()).decode()}
+    dav = lambda m, p, to=None, body=None: req(m, "/dav/" + p, body, headers={**auth, **({"Destination": "/dav/" + to} if to else {})}, origin=None)[0]
+    check("webdav can't delete or move it", dav("DELETE", "keep/inner/a.txt") == 409 and dav("MOVE", "keep/inner/a.txt", "a.txt") == 409 and dav("MOVE", "keep", "kept") == 409)
+    dav("PUT", "keep/inner/~save.tmp", body=b"three")
+    check("but can save through a temporary file", dav("MOVE", "keep/inner/~save.tmp", "keep/inner/a.txt") == 204 and open(f"{home}/keep/inner/a.txt").read() == "three"
+          and not os.path.exists(f"{home}/keep/inner/~save.tmp"))
+    check("but not move a file with a past over another", dav("MOVE", "keep/inner/a.txt", "loose/b.txt") == 409 and os.path.exists(f"{home}/keep/inner/a.txt"))
+    check("unlocked, it goes", lock(alice, inner, False) == 200 and move(alice, **{"from": "keep/inner", "to": "keep/moved"}) == 200 and trash(alice, path="keep") == 200)
+    b = node_id(alice, "loose", "b.txt")
+    check("a single file locks too", lock(alice, b) == 200 and trash(alice, path="loose/b.txt") == 409 and trash(alice, path="loose") == 409 and lock(alice, b, False) == 200)
+    check("and it is on record", {"locked", "unlocked"} <= {e["kind"] for e in get(alice, "/api/admin/audit?topic=sharing")[1]["entries"]})
+
+def view_only(alice):
+    bob = person(alice, "viewing")
+    for p in ["frozen", "frozen/sub", "open"]: post(alice, "/api/folders", {"path": p})
+    upload(alice, "frozen/a.txt", b"one"); upload(alice, "frozen/a.txt", b"two"); upload(alice, "open/b.txt", b"b"); upload(alice, "frozen/gone.txt", b"g")
+    post(alice, "/api/trash", {"path": "frozen/gone.txt"})
+    home = f"{data}/files/alice"
+    frozen, a, b = node_id(alice, "", "frozen"), node_id(alice, "frozen", "a.txt"), node_id(alice, "open", "b.txt")
+    lock = lambda n, on=True, view=True: post(alice, f"/api/nodes/{n}/lock", {"locked": on, "view_only": view})[0]
+    check("a folder is made view only", lock(frozen) == 200)
+    inside = get(alice, "/api/files?path=frozen")[1]
+    check("and says so", inside["perms"] == ["read", "download", "share"] and next(n for n in listing(alice, "") if n["name"] == "frozen")["view_only"])
+    refused = lambda r: r[0] == 409 and r[1]["error"] == "view_only"
+    check("no new folder", refused(post(alice, "/api/folders", {"path": "frozen/new"})))
+    check("no upload, new or over", create(alice, "frozen/new.txt", 1)[0] == 409 and create(alice, "frozen/a.txt", 1)[0] == 409 and create(alice, "frozen/sub/x", 0)[0] == 409)
+    check("nothing moved in", post(alice, "/api/move", {"from": "open/b.txt", "to": "frozen/b.txt"})[0] == 409)
+    check("nor out, nor deleted", post(alice, "/api/move", {"from": "frozen/a.txt", "to": "open/a.txt"})[0] == 409 and post(alice, "/api/trash", {"path": "frozen/a.txt"})[0] == 409)
+    version = get(alice, f"/api/versions/{a}")[1][0]["id"]
+    check("no version put back", post(alice, f"/api/versions/{a}/{version}/restore")[0] == 409)
+    gone = next(t for t in get(alice, "/api/trash")[1] if t["name"] == "gone.txt")
+    check("nothing restored into it", post(alice, f"/api/trash/{gone['id']}/restore")[0] == 409)
+    check("still readable", req("GET", "/api/content?path=frozen/a.txt", cookie=alice)[1] == b"two")
+    post(alice, f"/api/nodes/{frozen}/shares", {"user": "viewing", "perms": ["read", "download", "write", "share"]})
+    check("an editor can only look", get(bob, f"/api/files?root={frozen}")[1]["perms"] == ["read", "download", "share"] and create(bob, "y.txt", 1, frozen)[0] == 409)
+    pw = post(alice, "/api/me/app-passwords", {"name": "view"})[1]["password"]
+    auth = {"Authorization": "Basic " + base64.b64encode(f"alice:{pw}".encode()).decode()}
+    dav = lambda m, p, to=None, body=None: req(m, "/dav/" + p, body, headers={**auth, **({"Destination": "/dav/" + to} if to else {})}, origin=None)[0]
+    said = [dav("PUT", "frozen/a.txt", body=b"x"), dav("PUT", "frozen/new", body=b"x"), dav("MKCOL", "frozen/dir"), dav("DELETE", "frozen/a.txt"),
+            dav("COPY", "open/b.txt", "frozen/b.txt"), dav("MOVE", "open/b.txt", "frozen/a.txt")]
+    check("webdav writes nothing there", all(s in (403, 409) for s in said), str(said))
+    check("nothing changed on disk", sorted(os.listdir(f"{home}/frozen")) == ["a.txt", "sub"] and open(f"{home}/frozen/a.txt").read() == "two" and os.path.exists(f"{home}/open/b.txt"))
+    check("a single file too", lock(b) == 200 and create(alice, "open/b.txt", 1)[0] == 409 and create(alice, "open/c.txt", 0)[0] == 201)
+    check("eased to an ordinary lock it can be changed, not deleted", lock(b, True, False) == 200 and create(alice, "open/b.txt", 1)[0] == 201
+          and post(alice, "/api/trash", {"path": "open/b.txt"})[0] == 409)
+    check("unlocked, the editor writes again, with what was given", lock(frozen, False) == 200 and create(bob, "y.txt", 0, frozen)[0] == 201)
+
 def webdav(alice):
     pw = post(alice, "/api/me/app-passwords", {"name": "test"})[1]["password"]
     def dav(method, path, body=None, headers=None, user="alice", password=pw):
@@ -1299,6 +1368,8 @@ try:
     audit_log(alice)
     tagging(alice)
     recently(alice)
+    locking(alice)
+    view_only(alice)
     twice_at_once(alice)
     no_flood(alice)
     webdav(alice)

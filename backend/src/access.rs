@@ -52,7 +52,17 @@ pub fn is_under(path: &str, folder: &str) -> bool {
     path == folder || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// What someone may do right now: their rights, less any writing under a view-only lock.
 pub async fn access(app: &App, u: &User, path: &str) -> AppResult<u8> {
+    let have = granted(app, u, path).await?;
+    if have & (WRITE | COMMENT) != 0 && app.lib.frozen(path).await? {
+        return Ok(have & !(WRITE | COMMENT));
+    }
+    Ok(have)
+}
+
+/// Their rights as given, whatever is locked: for handing them on, and for what a lock doesn't take away.
+pub async fn granted(app: &App, u: &User, path: &str) -> AppResult<u8> {
     if is_under(path, &u.username) {
         return Ok(ALL);
     }
@@ -79,7 +89,9 @@ pub async fn require(app: &App, u: &User, path: &str, need: u8) -> AppResult<u8>
         return Err(not_found());
     }
     if have & need != need {
-        return Err(forbidden());
+        // say it is the lock, when that is all that stands in the way
+        let locked = granted(app, u, path).await? & need == need;
+        return Err(if locked { crate::library::LibError::ViewOnly.into() } else { forbidden() });
     }
     Ok(have)
 }

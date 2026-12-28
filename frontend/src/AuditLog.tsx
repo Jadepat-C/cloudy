@@ -41,6 +41,8 @@ const WORDS: Record<string, (e: Entry) => string> = {
   link_created: (e) => `made a public ${e.detail} link to ${e.target}`,
   link_removed: (e) => `removed a public link to ${e.target}`,
   trash_purged: (e) => `deleted ${e.target} for good`,
+  locked: (e) => `locked ${e.target}${e.detail && ` as ${e.detail}`}`,
+  unlocked: (e) => `unlocked ${e.target}`,
   signin_settings: (e) => `turned ${e.detail} the setting “${e.target.replaceAll('_', ' ')}”`,
   sso_provider_saved: (e) => `${e.detail} the sign-in provider ${e.target}`,
   sso_provider_removed: (e) => `removed the sign-in provider ${e.target}`,

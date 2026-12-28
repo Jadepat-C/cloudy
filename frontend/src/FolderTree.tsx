@@ -1,4 +1,4 @@
-import { ChevronRight, Folder, FolderOpen, FolderPlus, Pencil, Trash2 } from 'lucide-react'
+import { ChevronRight, Eye, Folder, FolderOpen, FolderPlus, LockKeyhole, LockKeyholeOpen, Pencil, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, fail, hashFor, join, query, type Listing, type Node } from './api'
 import { endDrag, MOVED, startDrag, useDrop } from './dnd'
@@ -34,11 +34,13 @@ type Props = { dir: string; depth: number; current: string | null; open: Readonl
 
 function Branch({ dir, depth, current, open, change }: Props) {
   const [folders, setFolders] = useState<Node[] | null>(null)
+  // this folder is, or is inside, a locked one
+  const [covered, setCovered] = useState(false)
   useEffect(() => {
     const load = () =>
       void api<Listing>(`/files?${query(null, dir)}`).then(
         // the private folder has its own place in the sidebar
-        (l) => setFolders(l.entries.filter((n) => n.is_dir && n.path !== 'Private.encrypted').sort((a, b) => names.compare(a.name, b.name))),
+        (l) => (setCovered(l.locked), setFolders(l.entries.filter((n) => n.is_dir && n.path !== 'Private.encrypted').sort((a, b) => names.compare(a.name, b.name)))),
         () => setFolders([]),
       )
     load()
@@ -63,13 +65,14 @@ function Branch({ dir, depth, current, open, change }: Props) {
   return (
     <ul>
       {folders.map((f) => (
-        <Row key={f.id} folder={f} depth={depth} current={current} open={open} change={change} />
+        <Row key={f.id} folder={f} covered={covered} depth={depth} current={current} open={open} change={change} />
       ))}
     </ul>
   )
 }
 
-function Row({ folder, depth, current, open, change }: Omit<Props, 'dir'> & { folder: Node }) {
+function Row({ folder, covered, depth, current, open, change }: Omit<Props, 'dir'> & { folder: Node; covered: boolean }) {
+  const held = covered || !!folder.locked
   const expanded = open.has(folder.path)
   const here = current === folder.path
   // resting on a closed folder opens it, to reach the ones inside
@@ -99,6 +102,7 @@ function Row({ folder, depth, current, open, change }: Omit<Props, 'dir'> & { fo
     if (location.hash === was || location.hash.startsWith(`${was}/`)) location.hash = hashFor(null, folder.path.split('/').slice(0, -1).join('/'))
     void remove(null, [folder], again)
   }
+  const setLock = (locked: boolean, view_only = false) => void api(`/nodes/${folder.id}/lock`, { locked, view_only }).then(again, fail)
   return (
     <li>
       <div
@@ -121,15 +125,21 @@ function Row({ folder, depth, current, open, change }: Omit<Props, 'dir'> & { fo
         <a draggable={false} href={hashFor(null, folder.path)} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-2" aria-current={here ? 'page' : undefined} title={folder.name}>
           <Folder size={15} className="shrink-0 text-muted" />
           <span className="truncate">{folder.name}</span>
+          {held && <LockKeyhole size={12} className="shrink-0 text-muted" aria-label="Locked" />}
+          {folder.view_only && <Eye size={12} className="shrink-0 text-muted" aria-label="View only" />}
         </a>
         <Menu
           label={`Actions for folder ${folder.name}`}
           className="hidden"
           items={[
             { label: 'Open', icon: FolderOpen, href: hashFor(null, folder.path) },
-            { label: 'New folder inside', icon: FolderPlus, onSelect: () => void newInside() },
-            { label: 'Rename', icon: Pencil, onSelect: () => void rename() },
-            { label: 'Delete', icon: Trash2, danger: true, onSelect: trash },
+            !folder.view_only && { label: 'New folder inside', icon: FolderPlus, onSelect: () => void newInside() },
+            !folder.locked && { label: 'Lock', icon: LockKeyhole, onSelect: () => setLock(true) },
+            !folder.view_only && { label: 'Lock as view only', icon: Eye, onSelect: () => setLock(true, true) },
+            !!folder.view_only && { label: 'Allow editing, keep locked', icon: LockKeyhole, onSelect: () => setLock(true) },
+            !!folder.locked && { label: 'Unlock', icon: LockKeyholeOpen, onSelect: () => setLock(false) },
+            !held && { label: 'Rename', icon: Pencil, onSelect: () => void rename() },
+            !held && { label: 'Delete', icon: Trash2, danger: true, onSelect: trash },
           ]}
         />
       </div>

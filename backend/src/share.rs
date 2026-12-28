@@ -197,7 +197,9 @@ pub async fn add_grant(State(app): State<App>, Auth(u): Auth, Path(node): Path<U
     let limit = if u.is_admin && top_of(&n.path) == n.path && n.path.starts_with("Shared/") {
         access::ALL
     } else {
-        access::require(&app, &u, &n.path, SHARE).await?
+        access::require(&app, &u, &n.path, SHARE).await?;
+        // a view-only lock doesn't lower what may be given: it lifts again
+        access::granted(&app, &u, &n.path).await?
     };
     let given = put_grant(&app, &u, &n, &r, limit).await?;
     let whom = r.user.clone().unwrap_or_else(|| format!("group {}", r.group.as_deref().unwrap_or_default()));

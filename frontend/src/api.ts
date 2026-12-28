@@ -74,6 +74,8 @@ const messages: Record<string, string> = {
   linked: 'Connected.',
   expired: 'That took too long. Try again.',
   cancelled: 'Signing in was cancelled.',
+  locked: "It's locked, or holds something that is. Unlock it first.",
+  view_only: "It's locked as view only. Unlock it first.",
   bad_tag: 'A tag needs a name of up to 50 characters.',
   tag_exists: 'There is already a tag with that name.',
   too_many_tags: 'A file can have 20 tags at most.',
@@ -82,9 +84,9 @@ export const codeText = (code: string) => messages[code] ?? `Something went wron
 export const errorText = (e: unknown) => (e instanceof ApiError ? codeText(e.code) : 'Something went wrong.')
 export const fail = (e: unknown) => tell(errorText(e), { bad: true })
 
-export type Node = { id: string; path: string; name: string; is_dir: boolean; size: number; modified: number; favourite?: boolean; tags?: string[]; thumb?: boolean }
+export type Node = { id: string; path: string; name: string; is_dir: boolean; size: number; modified: number; favourite?: boolean; tags?: string[]; thumb?: boolean; locked?: boolean; view_only?: boolean }
 export type Found = Node & { root: string | null; download: boolean; snippet?: string | null }
-export type Listing = { id: string; perms: Perm[]; entries: Node[] }
+export type Listing = { id: string; perms: Perm[]; entries: Node[]; locked: boolean; may_lock: boolean }
 export type Perm = 'read' | 'download' | 'comment' | 'write' | 'share'
 export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null; changed?: number }
 export type Trashed = { id: string; path: string; name: string; is_dir: boolean; size: number; deleted: number; purge: boolean }

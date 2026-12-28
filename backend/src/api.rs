@@ -455,6 +455,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/nodes/{node}/shares", get(share::grants).post(share::add_grant))
         .route("/nodes/{node}/links", post(share::add_link))
         .route("/nodes/{node}/mark", post(share::mark))
+        .route("/nodes/{node}/lock", post(files::lock))
         .route("/marked", get(share::marked))
         .route("/recent", get(share::recent))
         .route("/tags", get(crate::tags::list).post(crate::tags::create))

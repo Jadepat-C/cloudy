@@ -519,6 +519,13 @@ async fn transfer(app: &App, u: &User, segs: &[String], headers: &HeaderMap, is_
         let size = source.size + app.lib.descendants(&from).await?.iter().map(|c| c.size).sum::<i64>();
         access::fits(app, &to, size as u64, None).await?;
     }
+    // A program's temporary file has no past and nobody locked it: it may be moved over another file even inside a
+    // locked folder, which is how saving through WebDAV works.
+    let saving = is_move && !other_owner && !source.is_dir && target.as_ref().is_some_and(|t| !t.is_dir) && app.lib.versions(source.id).await?.is_empty()
+        && !app.lib.locked_itself(source.id).await?;
+    if is_move && !saving && app.lib.held(&from).await? {
+        return Err(AppError::from(crate::library::LibError::Locked));
+    }
     match target {
         // how many programs save: write a temporary file, move it over the original. The original keeps its
         // identity (shares, history) and gets the new content as its next version.
@@ -528,7 +535,7 @@ async fn transfer(app: &App, u: &User, segs: &[String], headers: &HeaderMap, is_
                 // a program's temporary file has no past and can simply go. Anything with history, or belonging to
                 // someone else, stays recoverable in the trash.
                 let disposable = !other_owner && app.lib.versions(source.id).await?.is_empty();
-                let id = app.lib.trash(&from).await?;
+                let id = if saving { app.lib.trash_temporary(&from).await? } else { app.lib.trash(&from).await? };
                 if disposable {
                     app.lib.purge(id).await?;
                 }

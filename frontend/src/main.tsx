@@ -55,6 +55,25 @@ const PLACES: Place[] = [
   { name: 'trash', label: 'Trash', icon: Trash2 },
 ]
 
+/** Whether a list in the menu is folded out, remembered by this browser. */
+function useShown(key: string) {
+  const [shown, setShown] = useState(() => localStorage.getItem(key) !== 'hidden')
+  const toggle = () => {
+    localStorage.setItem(key, shown ? 'hidden' : 'shown')
+    setShown(!shown)
+  }
+  return [shown, toggle] as const
+}
+
+/** The arrow at the end of a menu entry that has a list under it. */
+function Fold({ shown, what, onClick }: { shown: boolean; what: string; onClick: () => void }) {
+  return (
+    <button className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted hover:text-ink" aria-expanded={shown} aria-label={what} title={shown ? `Hide the ${what.toLowerCase()}` : `Show the ${what.toLowerCase()}`} onClick={onClick}>
+      <ChevronDown size={16} className={shown ? '' : '-rotate-90'} />
+    </button>
+  )
+}
+
 function App() {
   const [me, setMe] = useState<Me | null>(null)
   const [state, setState] = useState<'loading' | 'setup' | 'out' | 'in'>('loading')
@@ -107,11 +126,8 @@ function App() {
     }, fail)
   })
   const { shown: places, place } = useMenuOrder(PLACES)
-  const [tree, setTree] = useState(() => localStorage.getItem('folder-tree') !== 'hidden')
-  const toggleTree = () => {
-    localStorage.setItem('folder-tree', tree ? 'hidden' : 'shown')
-    setTree(!tree)
-  }
+  const [tree, toggleTree] = useShown('folder-tree')
+  const [tagList, toggleTags] = useShown('tag-list')
 
   if (page === 'link') return <Public token={rest[0] ?? ''} />
   if (state === 'loading') return null
@@ -177,13 +193,10 @@ function App() {
               <Fragment key={p.name}>
                 <MenuEntry name={p.name} names={places.map((x) => x.name)} place={place} drop={drop}>
                   {link}
-                  {p.name === 'files' && (
-                    <button className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted hover:text-ink" aria-expanded={tree} aria-label="Folder tree" title={tree ? 'Hide folders' : 'Show folders'} onClick={toggleTree}>
-                      <ChevronDown size={16} className={tree ? '' : '-rotate-90'} />
-                    </button>
-                  )}
+                  {p.name === 'files' && <Fold shown={tree} what="Folder tree" onClick={toggleTree} />}
+                  {p.name === 'tags' && <Fold shown={tagList} what="Tag list" onClick={toggleTags} />}
                 </MenuEntry>
-                {p.name === 'tags' && <SidebarTags current={page === 'tag' ? (rest[0] ?? '') : null} />}
+                {p.name === 'tags' && tagList && <SidebarTags current={page === 'tag' ? (rest[0] ?? '') : null} />}
                 {p.name === 'files' && tree && (
                   <div className="max-h-[45vh] shrink-0 overflow-y-auto pl-2">
                     <FolderTree current={page === 'files' ? rest.filter(Boolean).join('/') : null} />

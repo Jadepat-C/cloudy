@@ -31,6 +31,10 @@ pub enum LibError {
     NotMounted,
     #[error("the private folder only holds encrypted files, and nothing moves into or out of it")]
     Private,
+    #[error("it is locked, or holds something that is")]
+    Locked,
+    #[error("it is locked as view only")]
+    ViewOnly,
     #[error(transparent)]
     Io(std::io::Error),
     #[error(transparent)]
@@ -170,6 +174,7 @@ impl Library {
             return Err(LibError::Private);
         }
         let _guard = self.lock.lock().await;
+        self.thawed(path).await?;
         self.root.mkdir(&disk(path))?;
         let meta = self.root.stat(&disk(path))?;
         let node = self.insert(path, meta).await?;
@@ -238,6 +243,7 @@ impl Library {
 
     async fn commit_locked(&self, tmp: &str, path: &str, keep: bool) -> Result<Node> {
         // every way a file arrives ends here
+        self.thawed(path).await?;
         if private::is_private(path) {
             let mut start = [0; 8];
             let encrypted = std::io::Read::read_exact(&mut self.root.open_read(tmp)?, &mut start).is_ok() && &start == private::MAGIC;
@@ -354,6 +360,10 @@ impl Library {
             return Err(LibError::BadName);
         }
         let node = self.get(from).await?;
+        // taking it away would be deleting it from where it is: said before anything is copied
+        if self.held(from).await? {
+            return Err(LibError::Locked);
+        }
         // refused here, a taken name is not something this made and may clean up
         if self.root.stat(&disk(to)).is_ok() {
             return Err(LibError::Exists);
@@ -425,6 +435,10 @@ impl Library {
         }
         let _guard = self.lock.lock().await;
         self.get(from).await?;
+        if self.held(from).await? {
+            return Err(LibError::Locked);
+        }
+        self.thawed(to).await?;
         self.root.rename_new(&disk(from), &disk(to))?;
         self.move_rows(from, to).await?;
         // names only: where something was may be none of the reader's business
@@ -454,7 +468,72 @@ impl Library {
         Ok(())
     }
 
+    /// Whether this may not be moved or deleted: it, a folder above it or anything inside it is locked.
+    pub async fn held(&self, path: &str) -> Result<bool> {
+        let (held,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM nodes WHERE locked AND trash_id IS NULL
+                            AND (path = $1 OR starts_with(path, $1 || '/') OR starts_with($1, path || '/')))",
+        )
+        .bind(path)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(held)
+    }
+
+    /// Whether this is inside a locked folder, or locked itself.
+    pub async fn covered(&self, path: &str) -> Result<bool> {
+        let (covered,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM nodes WHERE locked AND trash_id IS NULL AND (path = $1 OR starts_with($1, path || '/')))",
+        )
+        .bind(path)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(covered)
+    }
+
+    pub async fn locked_itself(&self, id: Uuid) -> Result<bool> {
+        let row: Option<(bool,)> = sqlx::query_as("SELECT locked FROM nodes WHERE id = $1").bind(id).fetch_optional(&self.db).await?;
+        Ok(row.is_some_and(|r| r.0))
+    }
+
+    /// Whether nothing here may be written: this, or a folder above it, is locked as view only.
+    pub async fn frozen(&self, path: &str) -> Result<bool> {
+        let (frozen,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM nodes WHERE locked AND read_only AND trash_id IS NULL
+                            AND (path = $1 OR starts_with($1, path || '/')))",
+        )
+        .bind(path)
+        .fetch_one(&self.db)
+        .await?;
+        Ok(frozen)
+    }
+
+    async fn thawed(&self, path: &str) -> Result<()> {
+        if self.frozen(path).await? { Err(LibError::ViewOnly) } else { Ok(()) }
+    }
+
+    pub async fn set_locked(&self, id: Uuid, locked: bool, view_only: bool) -> Result<()> {
+        // not while something is being moved or deleted
+        let _guard = self.lock.lock().await;
+        sqlx::query("UPDATE nodes SET locked = $2, read_only = $3 WHERE id = $1 AND trash_id IS NULL")
+            .bind(id)
+            .bind(locked)
+            .bind(locked && view_only)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
+
     pub async fn trash(&self, path: &str) -> Result<Uuid> {
+        self.trash_unless_held(path, true).await
+    }
+
+    /// For the temporary file a program saved through, which has to go even from inside a locked folder.
+    pub async fn trash_temporary(&self, path: &str) -> Result<Uuid> {
+        self.trash_unless_held(path, false).await
+    }
+
+    async fn trash_unless_held(&self, path: &str, check: bool) -> Result<Uuid> {
         check_path(path)?;
         // what is in it can be deleted; the folder itself stays where it is
         if private::is_private(path) && (path.split('/').count() == 2 || private::is_keys(path)) {
@@ -462,6 +541,9 @@ impl Library {
         }
         let _guard = self.lock.lock().await;
         let node = self.get(path).await?;
+        if check && self.held(path).await? {
+            return Err(LibError::Locked);
+        }
         let (size,): (i64,) = sqlx::query_as(
             "SELECT COALESCE(sum(size), 0)::bigint FROM nodes WHERE (path = $1 OR starts_with(path, $1 || '/')) AND trash_id IS NULL",
         )
@@ -549,6 +631,7 @@ impl Library {
     /// Puts an item back where it was; if that name is taken, as "name (restored)".
     pub async fn restore(&self, id: Uuid) -> Result<String> {
         let _guard = self.lock.lock().await;
+        self.thawed(&self.trash_item(id).await?.path).await?;
         let item = self.trash_item(id).await?;
         // the folder it lived in may be gone too
         self.ensure_parents(&item.path).await?;

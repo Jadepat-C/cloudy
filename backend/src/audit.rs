@@ -82,7 +82,7 @@ fn topic(name: &str) -> &'static [&'static str] {
             "sso_unlinked", "app_password_created", "app_password_removed", "private_passphrase_set",
         ],
         "people" => &["user_created", "user_updated", "invite_created", "group_saved", "group_deleted", "quota_set", "team_created"],
-        "sharing" => &["share_added", "share_removed", "link_created", "link_removed", "trash_purged"],
+        "sharing" => &["share_added", "share_removed", "link_created", "link_removed", "trash_purged", "locked", "unlocked"],
         "settings" => &["signin_settings", "sso_provider_saved", "sso_provider_removed", "role_saved", "role_removed", "webhook_added", "webhook_removed", "google_client_set"],
         _ => &[],
     }

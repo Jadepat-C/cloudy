@@ -74,17 +74,26 @@ pub async fn list(State(app): State<App>, Auth(u): Auth, Query(q): Query<At>, he
         .fetch_all(&app.db)
         .await?;
     let thumbs = crate::index::with_thumbnail(&app, &ids).await?;
+    let locks: Vec<(Uuid, bool)> = sqlx::query_as("SELECT id, read_only FROM nodes WHERE locked AND id = ANY($1)").bind(&ids).fetch_all(&app.db).await?;
+    let locked: HashSet<Uuid> = locks.iter().map(|r| r.0).collect();
+    let view_only: HashSet<Uuid> = locks.iter().filter(|r| r.1).map(|r| r.0).collect();
     let entries: Vec<Value> = nodes
         .iter()
         .map(|n| {
             let mut v = view(&at, n);
             v["favourite"] = favourites.contains(&n.id).into();
             v["thumb"] = thumbs.contains(&n.id).into();
+            v["locked"] = locked.contains(&n.id).into();
+            v["view_only"] = view_only.contains(&n.id).into();
             v["tags"] = tags.iter().filter(|t| t.0 == n.id).map(|t| Value::from(t.1.clone())).collect();
             v
         })
         .collect();
-    Ok(unchanged_or(&headers, json!({ "id": dir.id, "perms": access::to_names(perms), "entries": entries })))
+    Ok(unchanged_or(&headers, json!({
+        "id": dir.id, "perms": access::to_names(perms), "entries": entries,
+        // inside a locked folder, and whether this person is one who locks and unlocks here
+        "locked": app.lib.covered(&at.path).await?, "may_lock": may_purge(&app, &u, &at.path).await?,
+    })))
 }
 
 pub async fn new_folder(State(app): State<App>, Auth(u): Auth, Json(r): Json<At>) -> AppResult<Json<Value>> {
@@ -139,7 +148,7 @@ pub async fn trash(State(app): State<App>, Auth(u): Auth, Json(r): Json<At>) -> 
 pub async fn trash_list(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     let mut out = Vec::new();
     for t in app.lib.all_trashed().await? {
-        if access::access(&app, &u, &t.path).await? & (READ | WRITE) == READ | WRITE {
+        if access::granted(&app, &u, &t.path).await? & (READ | WRITE) == READ | WRITE {
             let shown = t.path.strip_prefix(&format!("{}/", u.username)).unwrap_or(&t.path);
             out.push(json!({ "id": t.id, "path": shown, "name": t.name, "is_dir": t.is_dir, "size": t.size,
                              "deleted": t.deleted_at.timestamp_millis(), "purge": may_purge(&app, &u, &t.path).await? }));
@@ -150,15 +159,40 @@ pub async fn trash_list(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
 
 /// Destroying what is in a trash is for whoever the folder belongs to: its owner, or a team folder's managers. Others
 /// with edit access can only put things back.
-async fn may_purge(app: &App, u: &User, path: &str) -> AppResult<bool> {
+pub(crate) async fn may_purge(app: &App, u: &User, path: &str) -> AppResult<bool> {
     let top = access::top_of(path);
     Ok(top == u.username || (access::is_under(top, access::TEAM) && access::access(app, u, top).await? & SHARE != 0))
 }
 
 async fn own_trash(app: &App, u: &User, id: Uuid) -> AppResult<String> {
     let path = app.lib.trash_item(id).await?.path;
-    access::require(app, u, &path, WRITE).await?;
+    let have = access::granted(app, u, &path).await?;
+    if have & READ == 0 {
+        return Err(not_found());
+    }
+    if have & WRITE == 0 {
+        return Err(forbidden());
+    }
     Ok(path)
+}
+
+#[derive(Deserialize)]
+pub struct LockReq {
+    locked: bool,
+    #[serde(default)]
+    view_only: bool,
+}
+
+/// Locking is for the folder's owner, or a team folder's managers, and holds for them too until they unlock.
+pub async fn lock(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>, Json(r): Json<LockReq>) -> AppResult<Json<Value>> {
+    let n = access::node(&app, &u, node, READ).await?;
+    if !may_purge(&app, &u, &n.path).await? {
+        return Err(forbidden());
+    }
+    app.lib.set_locked(n.id, r.locked, r.view_only).await?;
+    let how = if r.locked && r.view_only { "view only" } else { "" };
+    crate::audit::log(&app.db, if r.locked { "locked" } else { "unlocked" }, &n.path, how).await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn restore(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {

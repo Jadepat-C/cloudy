@@ -9,6 +9,25 @@
 name: cloudy
 
 services:
+  # Closes the file and thumbnail folders to every other account on the machine, before Cloudy starts. Whatever is
+  # inside can then only be reached by the owner (PUID) and root, whatever each file's own permissions say.
+  # CLOUDY_DATA must therefore be a folder for Cloudy alone, owned by PUID: never the top of a disk that other
+  # things use. If Cloudy doesn't start, see: docker compose logs permissions
+  permissions:
+    image: postgres:18-alpine
+    user: "${PUID:?set PUID in .env}:${PGID:?set PGID in .env}"
+    entrypoint: ["chmod", "700", "/data", "/cache"]
+    # the image's own database volume isn't needed here; without this each new container leaves an empty one behind
+    tmpfs: ["/var/lib/postgresql"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    # no relabelling here: the app's own mounts below decide the SELinux label
+    security_opt: ["no-new-privileges:true", "label=disable"]
+    volumes:
+      - ${CLOUDY_DATA:?set CLOUDY_DATA in .env}:/data
+      - ${CLOUDY_CACHE:-./cache}:/cache
+
   app:
     build:
       context: ..
@@ -51,6 +70,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
     restart: unless-stopped
     logging: &logging
       driver: json-file

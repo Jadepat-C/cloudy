@@ -1,5 +1,5 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ArrowDown, ArrowUp, Download, Eye, FileSpreadsheet, FileText, FolderInput, FolderOpen, FolderPlus, FolderUp, Info, Lock, Pencil, Plus, Presentation, Share2, Star, StarOff, Tag, Trash2, Upload, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Download, Eye, FileSpreadsheet, FileText, FolderInput, FolderOpen, FolderPlus, FolderUp, Info, Lock, LockKeyhole, LockKeyholeOpen, Pencil, Plus, Presentation, Share2, Star, StarOff, Tag, Trash2, Upload, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react'
 import { api, contentUrl, day, errorText, fail, features, fileKind, hashFor, opensInEditor, isOffice, join, query, size, when, type Listing, type Node, type Version } from './api'
 import { endDrag, fromComputer, MOVED, startDrag, useDrop } from './dnd'
@@ -143,6 +143,19 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     setChosen(new Set())
   }
 
+  // neither moved nor deleted: locked itself, or inside a locked folder
+  const held = (n: Node) => !!n.locked || !!listing?.locked
+  async function setLock(n: Node, locked: boolean, view_only = false) {
+    const said = !locked ? 'is unlocked.' : view_only ? "is view only: it can't be changed, moved or deleted." : "is locked: it can't be deleted, moved or renamed."
+    await api(`/nodes/${n.id}/lock`, { locked, view_only }).then(() => (load(), dispatchEvent(new Event(MOVED)), tell(`“${n.name}” ${said}`)), fail)
+  }
+  const locks = (n: Node): MenuItem[] => [
+    !n.locked && { label: 'Lock', icon: LockKeyhole, onSelect: () => void setLock(n, true) },
+    !n.view_only && { label: 'Lock as view only', icon: Eye, onSelect: () => void setLock(n, true, true) },
+    !!n.view_only && { label: 'Allow editing, keep locked', icon: LockKeyhole, onSelect: () => void setLock(n, true) },
+    !!n.locked && { label: 'Unlock', icon: LockKeyholeOpen, onSelect: () => void setLock(n, false) },
+  ]
+
   // it stays where it is, unshared: its own page is the way in
   const isPrivate = (n: Node) => !root && n.is_dir && n.path === 'Private.encrypted'
   const actions = (n: Node): MenuItem[] => isPrivate(n) ? [{ label: 'Open', icon: Lock, href: '#/private' }] : [
@@ -152,9 +165,10 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
     { label: n.favourite ? 'Remove favourite' : 'Add to favourites', icon: n.favourite ? StarOff : Star, onSelect: () => void api(`/nodes/${n.id}/mark`, { favourite: !n.favourite }).then(load, fail) },
     { label: 'Tags', icon: Tag, onSelect: () => setTagging([n]) },
     { label: 'Details', icon: Info, onSelect: () => setPanel({ view: 'details', node: n }) },
-    can('write') && { label: 'Rename', icon: Pencil, onSelect: () => void rename(n) },
-    can('write') && { label: 'Move', icon: FolderInput, onSelect: () => (setMoveError(''), setMoving([n])) },
-    can('write') && { label: 'Delete', icon: Trash2, danger: true, onSelect: () => void remove(root, [n], load) },
+    ...(listing?.may_lock ? locks(n) : []),
+    can('write') && !held(n) && { label: 'Rename', icon: Pencil, onSelect: () => void rename(n) },
+    can('write') && !held(n) && { label: 'Move', icon: FolderInput, onSelect: () => (setMoveError(''), setMoving([n])) },
+    can('write') && !held(n) && { label: 'Delete', icon: Trash2, danger: true, onSelect: () => void remove(root, [n], load) },
   ]
 
   const create: MenuItem[] = [
@@ -335,6 +349,8 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
                   ) : (
                     <span className="min-w-0 truncate">{n.name}</span>
                   )}
+                  {held(n) && <LockKeyhole size={13} className="shrink-0 text-muted" aria-label="Locked" />}
+                  {n.view_only && <Eye size={13} className="shrink-0 text-muted" aria-label="View only" />}
                   {n.favourite && <Star size={13} className="shrink-0 fill-current text-[#d99a1e]" aria-label="Favourite" />}
                   <Chips names={n.tags ?? []} />
                 </span>

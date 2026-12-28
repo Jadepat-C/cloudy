@@ -13,6 +13,9 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
   into your own folder leaves the original in their trash. Only the owner (or a team folder's managers) can delete from it for good
 - Favourites, coloured tags and a Recent page
 - A folder tree, drag and drop, and a sidebar you can rearrange
+- Locking files and folders against being deleted, moved or renamed, or as view only
+- With Docker Compose, the file folder is closed to other accounts on the server. Files are not encrypted: for that,
+  put them on an encrypted disk
 - An activity log for administrators: sign-ins, and changes to accounts, sharing and settings
 - WebDAV, installable web app
 - Thumbnails and previews, a viewer for pictures, video, audio, PDF and text, and a Photos page
