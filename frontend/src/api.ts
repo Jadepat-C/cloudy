@@ -75,6 +75,7 @@ const messages: Record<string, string> = {
   expired: 'That took too long. Try again.',
   cancelled: 'Signing in was cancelled.',
   locked: "It's locked, or holds something that is. Unlock it first.",
+  changed: 'It was changed in the meantime. Close it and open it again.',
   view_only: "It's locked as view only. Unlock it first.",
   bad_tag: 'A tag needs a name of up to 50 characters.',
   tag_exists: 'There is already a tag with that name.',

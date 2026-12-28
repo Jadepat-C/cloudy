@@ -256,9 +256,8 @@ async fn linkable(app: &App, u: &User, node: Uuid, level: &str) -> AppResult<Nod
     if n.path == u.username || crate::private::is_private(&n.path) {
         return Err(bad("cant_share_this"));
     }
-    let document = n.name.rsplit_once('.').is_some_and(|(_, e)| ["docx", "xlsx", "pptx"].contains(&e.to_ascii_lowercase().as_str()));
-    // adding needs a folder; of single files only documents can be changed in the browser
-    if !n.is_dir && (level == "upload" || level == "contribute" || (level == "edit" && !document)) {
+    // adding needs a folder
+    if !n.is_dir && ["upload", "contribute", "collect"].contains(&level) {
         return Err(bad("not_a_folder"));
     }
     Ok(n)

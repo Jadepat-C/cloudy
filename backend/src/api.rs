@@ -490,6 +490,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/public/{token}/content", get(public::content))
         .route("/public/{token}/thumb", get(public::thumb))
         .route("/public/{token}/office", get(public::document))
+        .route("/public/{token}/replace", axum::routing::put(public::replace).layer(DefaultBodyLimit::disable()))
         .route("/public/{token}/upload", axum::routing::put(public::upload).layer(DefaultBodyLimit::disable()))
         .route("/files", get(files::list))
         .route("/thumb/{node}", get(index::thumb))

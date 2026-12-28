@@ -1220,13 +1220,29 @@ def links(alice):
     check("what each may do is said", [(info(got[l])["write"], info(got[l])["add"]) for l in ["view", "download", "upload", "contribute", "edit"]]
           == [(False, False), (False, False), (False, True), (False, True), (True, False)])
     check("nothing outside the link", put(got["contribute"], "x", "../") == 404 and req("GET", f"{edit}/content?path=../shared")[0] == 404)
+    form = make("collect")[1]
+    seen = next(e for e in json.loads(req("GET", f"{form}/files")[1])["entries"] if e["name"] == "a.txt")
+    check("fill in and upload: changes a file and adds one", req("PUT", f"{form}/replace?path=a.txt&rev={seen['rev']}", b"filled in")[0] == 200
+          and put(form, "support.pdf") == 201 and (info(form)["write"], info(form)["add"]) == (True, True))
+    check("...for folders only", make("collect", node_id(alice, "shared/sub", "b.txt"))[0] == 400)
     post(alice, f"/api/nodes/{root}/lock", {"locked": True, "view_only": True})
     check("view only: the links still open, without writing", info(edit)["write"] is False and info(got["contribute"])["add"] is False
           and said(edit)[:2] == (200, 200) and put(got["contribute"], "no.txt") == 409)
     post(alice, f"/api/nodes/{root}/lock", {"locked": False})
     f = node_id(alice, "shared/sub", "b.txt")
-    check("a single file can't be uploaded to, a text file not edited", make("contribute", f)[0] == 400 and make("upload", f)[0] == 400 and make("edit", f)[0] == 400
-          and make("edit", node_id(alice, "shared", "doc.docx"))[0] == 200 and make("own")[0] == 400)
+    check("a single file can't be uploaded to", make("contribute", f)[0] == 400 and make("upload", f)[0] == 400 and make("own")[0] == 400)
+    one = make("edit", f)[1]
+    seen = info(one)
+    over = lambda base, rev, body, path="": req("PUT", f"{base}/replace?rev={rev}&path={path}", body)
+    check("a single file can be changed through its own link", seen["write"] and over(one, seen["rev"], b"changed by a visitor")[0] == 200
+          and open(f"{data}/files/alice/shared/sub/b.txt").read() == "changed by a visitor")
+    check("...the old contents kept as a version", len(get(alice, f"/api/versions/{f}")[1]) == 1)
+    check("...but not over a newer change", over(one, seen["rev"], b"stale")[0] == 409 and open(f"{data}/files/alice/shared/sub/b.txt").read() == "changed by a visitor")
+    check("nothing else is reachable with it", over(one, "0-0", b"x", "a.txt")[0] == 404 and put(one, "n.txt") == 403)
+    for level in ["view", "download"]:
+        other = make(level, f)[1]
+        check(f"{level}: can't replace", over(other, info(other).get("rev"), b"x")[0] == 403)
+    check("nor can download and upload", over(got["contribute"], "0-0", b"x", "sub/b.txt")[0] == 403)
 
     s, named = make("view", name="  Family  ", password="link-pass-123", days=5)
     listed = lambda: get(alice, f"/api/nodes/{root}/shares")[1]["links"]

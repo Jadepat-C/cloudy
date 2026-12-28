@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, contentUrl, day, fail, fileKind, hashFor, opensInEditor, size, type Shared } from './api'
-import { Clock, Download, FolderOpen, Star, Tag, Users, X } from 'lucide-react'
+import { Clock, Download, FolderOpen, Share2, Star, Tag, Users, X } from 'lucide-react'
 import { MOVED } from './dnd'
 import { TAGGED } from './tags'
 import { useUploaded } from './uploads'
 import { FileMark } from './FileMark'
 import { Empty, Menu, Page, type MenuItem } from './ui'
 import { Viewer, type Seen } from './Viewer'
+import { Sharing } from './Sharing'
 
 /** "Shared with me", favourites and tagged items: entries from all over, each with its own root. */
 export function Items({ title, url, empty, tag }: { title: string; url: string; empty: string; tag?: string }) {
   const [items, setItems] = useState<Shared[] | null>(null)
   const [open, setOpen] = useState<Seen | null>(null)
+  const [sharing, setSharing] = useState<Shared | null>(null)
   // one component serves all these pages: a late answer for the page before must not land here
   const current = useRef(url)
   current.current = url
@@ -37,6 +39,7 @@ export function Items({ title, url, empty, tag }: { title: string; url: string; 
       ? { label: 'Open', icon: FolderOpen, href: hashFor(n.root, n.path) }
       : !!n.path && { label: 'Show in folder', icon: FolderOpen, href: hashFor(n.root, n.path.split('/').slice(0, -1).join('/')) },
     n.perms.includes('download') && { label: n.is_dir ? 'Download as zip' : 'Download', icon: Download, href: contentUrl(n.root, n.path), download: true },
+    n.perms.includes('share') && { label: 'Share', icon: Share2, onSelect: () => setSharing(n) },
     !!tag && { label: 'Remove this tag', icon: X, onSelect: () => untag(n) },
   ]
   return (
@@ -79,6 +82,11 @@ export function Items({ title, url, empty, tag }: { title: string; url: string; 
             )}
             {n.changed && <span className="shrink-0 text-sm text-muted">{day(n.changed)}</span>}
             <span className="w-16 text-right text-sm text-muted">{n.is_dir ? '' : size(n.size)}</span>
+            {n.perms.includes('share') && (
+              <button className="btn-icon" aria-label={`Share ${n.name}`} title="Share or make a public link" onClick={() => setSharing(n)}>
+                <Share2 size={16} />
+              </button>
+            )}
             {tag && (
               <button className="btn-icon" aria-label={`Remove the tag from ${n.name}`} title="Remove this tag" onClick={() => untag(n)}>
                 <X size={16} />
@@ -88,6 +96,7 @@ export function Items({ title, url, empty, tag }: { title: string; url: string; 
         ))}
       </ul>
       {open && <Viewer file={open} onClose={() => setOpen(null)} />}
+      {sharing && <Sharing node={sharing} onClose={() => setSharing(null)} />}
     </Page>
   )
 }

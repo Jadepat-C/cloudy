@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Image as ImageIcon, Play, Upload, Video } from 'lucide-react'
-import { api, errorText, thumbUrl, type Found } from './api'
+import { Download, Image as ImageIcon, Play, Share2, Upload, Video } from 'lucide-react'
+import { api, contentUrl, errorText, thumbUrl, type Found } from './api'
 import { MOVED, useDrop } from './dnd'
-import { Empty, Page, tell } from './ui'
+import { Empty, Menu, Page, tell } from './ui'
+import { Sharing } from './Sharing'
 import { addUploads, picked, useUploaded } from './uploads'
 import { Viewer, type Seen } from './Viewer'
 
@@ -20,6 +21,7 @@ export function Gallery({ kind }: { kind: keyof typeof KINDS }) {
   const [more, setMore] = useState(false)
   const [error, setError] = useState('')
   const [open, setOpen] = useState<Seen | null>(null)
+  const [sharing, setSharing] = useState<Found | null>(null)
   const pages = useRef(1)
   const input = useRef<HTMLInputElement>(null)
 
@@ -91,7 +93,16 @@ export function Gallery({ kind }: { kind: keyof typeof KINDS }) {
         )}
         <div className={`grid grid-cols-3 gap-1 p-2 sm:grid-cols-4 lg:grid-cols-6 ${drop.over ? 'rounded-md outline-2 outline-accent' : ''}`}>
           {items?.map((p) => (
-            <button key={p.id} className="relative flex aspect-square cursor-pointer items-center justify-center overflow-hidden rounded-md bg-lane" title={p.name} aria-label={p.name} onClick={() => setOpen(p)}>
+            <div key={p.id} data-context className="relative">
+              <Menu
+                label={`Actions for ${p.name}`}
+                className="hidden"
+                items={[
+                  { label: 'Share', icon: Share2, onSelect: () => setSharing(p) },
+                  { label: 'Download', icon: Download, href: contentUrl(p.root, p.path), download: true },
+                ]}
+              />
+            <button className="relative flex aspect-square w-full cursor-pointer items-center justify-center overflow-hidden rounded-md bg-lane" title={p.name} aria-label={p.name} onClick={() => setOpen(p)}>
               {p.thumb ? (
                 <img className="h-full w-full object-cover" src={thumbUrl(p)} alt="" loading="lazy" />
               ) : (
@@ -102,6 +113,10 @@ export function Gallery({ kind }: { kind: keyof typeof KINDS }) {
               )}
               {kind === 'videos' && p.thumb && <Play size={28} className="absolute fill-white text-white drop-shadow-md" />}
             </button>
+              <button className="absolute top-1 right-1 flex size-7 cursor-pointer items-center justify-center rounded-md bg-paper/90 shadow" aria-label={`Share ${p.name}`} title="Share or make a public link" onClick={() => setSharing(p)}>
+                <Share2 size={15} />
+              </button>
+            </div>
           ))}
         </div>
         {more && (
@@ -112,6 +127,7 @@ export function Gallery({ kind }: { kind: keyof typeof KINDS }) {
           </div>
         )}
         {open && <Viewer file={open} around={items ?? []} onClose={() => setOpen(null)} />}
+        {sharing && <Sharing node={sharing} onClose={() => setSharing(null)} />}
       </Page>
     </div>
   )

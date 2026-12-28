@@ -5,7 +5,8 @@
 //!   download    and download
 //!   upload      add files to a folder, seeing nothing
 //!   contribute  look, download and add; nothing is replaced
-//!   edit        look, download and edit documents; nothing is added, renamed or deleted
+//!   edit        look, download and change what is in files; nothing is added, renamed or deleted
+//!   collect     edit and contribute together: fill in forms and add files
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -27,7 +28,7 @@ use crate::{
     access::{self, DOWNLOAD, MANAGE, READ, SHARE, WRITE},
     api::App,
     auth::{token_hash, verify_password},
-    error::{AppError, AppResult, bad, forbidden, not_found, unauthorized},
+    error::{AppError, AppResult, bad, conflict, forbidden, not_found, unauthorized},
     auth::User,
     files, index, office,
     library::Node,
@@ -35,7 +36,7 @@ use crate::{
     throttle,
 };
 
-pub const LEVELS: [&str; 5] = ["view", "download", "upload", "contribute", "edit"];
+pub const LEVELS: [&str; 6] = ["view", "download", "upload", "contribute", "edit", "collect"];
 
 /// The rights a level stands for.
 pub fn rights(level: &str) -> u8 {
@@ -44,6 +45,7 @@ pub fn rights(level: &str) -> u8 {
         "download" => READ | DOWNLOAD,
         "upload" => MANAGE,
         "contribute" => READ | DOWNLOAD | MANAGE,
+        "collect" => READ | DOWNLOAD | WRITE | MANAGE,
         // as far as "Can edit": change what is in files, not which files there are
         _ => READ | DOWNLOAD | WRITE,
     }
@@ -88,7 +90,7 @@ async fn find(app: &App, token: &str) -> AppResult<(Link, Node, User)> {
 pub async fn still_edits(app: &App, id: Uuid, path: &str) -> AppResult<Option<User>> {
     let link: Option<Link> = sqlx::query_as(
         "SELECT id, node_id, created_by, access, password_hash FROM links
-         WHERE id = $1 AND access = 'edit' AND (expires_at IS NULL OR expires_at > now())",
+         WHERE id = $1 AND access IN ('edit', 'collect') AND (expires_at IS NULL OR expires_at > now())",
     )
     .bind(id)
     .fetch_optional(&app.db)
@@ -130,7 +132,7 @@ pub async fn info(State(app): State<App>, Path(token): Path<String>, headers: He
     let thumb = !node.is_dir && have & READ != 0 && index::with_thumbnail(&app, &[node.id]).await?.contains(&node.id);
     Ok(Json(json!({
         "locked": false, "name": node.name, "is_dir": node.is_dir, "size": node.size, "access": link.access,
-        "write": have & WRITE != 0, "add": have & MANAGE != 0, "office": app.office.is_some(), "thumb": thumb,
+        "rev": rev(&node), "write": have & WRITE != 0, "add": have & MANAGE != 0, "office": app.office.is_some(), "thumb": thumb,
     })))
 }
 
@@ -199,7 +201,7 @@ pub async fn list(State(app): State<App>, Path(token): Path<String>, Query(q): Q
     let thumbs = index::with_thumbnail(&app, &ids).await?;
     let mut out = Vec::new();
     for n in entries {
-        out.push(json!({ "path": format!("{base}{}", n.name), "name": n.name, "is_dir": n.is_dir, "size": n.size, "thumb": thumbs.contains(&n.id) }));
+        out.push(json!({ "path": format!("{base}{}", n.name), "name": n.name, "is_dir": n.is_dir, "size": n.size, "thumb": thumbs.contains(&n.id), "rev": rev(&n) }));
     }
     let add = may(&app, &link, &maker, &dir.path).await? & MANAGE != 0;
     Ok(Json(json!({ "entries": out, "add": add })))
@@ -252,9 +254,19 @@ pub async fn upload(State(app): State<App>, Path(token): Path<String>, Query(q):
     if !valid_name(&q.name) {
         return Err(bad("bad_name"));
     }
-    let length: u64 = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).ok_or_else(|| bad("bad_upload"))?;
+    let length = length(&headers)?;
     let target = format!("{}/{}", dir.path, q.name);
     access::fits(&app, &target, length, None).await?;
+    let id = receive(&app, body, length).await?;
+    let result = app.lib.commit_new(&id, &target).await;
+    // gone already if it was saved
+    let _ = app.lib.root.remove_file(&format!("{TMP}/{id}"));
+    result?;
+    Ok(StatusCode::CREATED.into_response())
+}
+
+/// Stores a request body of `length` bytes as a temporary file, and answers its name.
+async fn receive(app: &App, body: Body, length: u64) -> AppResult<String> {
     let id = Uuid::new_v4().to_string();
     let tmp = format!("{TMP}/{id}");
     let file = Arc::new(app.lib.root.create_new(&tmp)?);
@@ -274,7 +286,6 @@ pub async fn upload(State(app): State<App>, Path(token): Path<String>, Query(q):
         if offset != length {
             return Err(bad("upload_interrupted"));
         }
-        app.lib.commit_new(&id, &target).await.map_err(AppError::from)?;
         Ok(())
     }
     .await;
@@ -282,5 +293,40 @@ pub async fn upload(State(app): State<App>, Path(token): Path<String>, Query(q):
         let _ = app.lib.root.remove_file(&tmp);
     }
     result?;
-    Ok(StatusCode::CREATED.into_response())
+    Ok(id)
+}
+
+fn length(headers: &HeaderMap) -> AppResult<u64> {
+    headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).ok_or_else(|| bad("bad_upload"))
+}
+
+/// What a visitor last saw of a file, so that a newer change isn't written over.
+fn rev(n: &Node) -> String {
+    format!("{}-{}", n.mtime_ns, n.size)
+}
+
+#[derive(Deserialize)]
+pub struct Replaced {
+    #[serde(default)]
+    path: String,
+    rev: String,
+}
+
+/// New contents for a file that is there; the old ones become a version.
+pub async fn replace(State(app): State<App>, Path(token): Path<String>, Query(q): Query<Replaced>, headers: HeaderMap, body: Body) -> AppResult<Json<Value>> {
+    crate::activity::set_actor(None, "public link");
+    let (_, n, _) = inside(&app, &token, &headers, &q.path, WRITE).await?;
+    if n.is_dir {
+        return Err(forbidden());
+    }
+    if q.rev != rev(&n) {
+        return Err(conflict("changed"));
+    }
+    let length = length(&headers)?;
+    access::fits(&app, &n.path, length, Some(n.id)).await?;
+    let id = receive(&app, body, length).await?;
+    let result = app.lib.commit_edit(&id, n.id, (n.mtime_ns, n.size), true).await;
+    let _ = app.lib.root.remove_file(&format!("{TMP}/{id}"));
+    let saved = result?.ok_or_else(|| conflict("changed"))?;
+    Ok(Json(json!({ "rev": rev(&saved), "size": saved.size })))
 }

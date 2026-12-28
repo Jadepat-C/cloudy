@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
-import { SearchX } from 'lucide-react'
+import { SearchX, Share2 } from 'lucide-react'
 import { api, day, errorText, hashFor, opensInEditor, size, type Found } from './api'
 import { FileMark } from './FileMark'
 import { Empty, Page } from './ui'
 import { Viewer, type Seen } from './Viewer'
+import { Sharing } from './Sharing'
 
 export function Search({ text }: { text: string }) {
   const [found, setFound] = useState<Found[] | null>(null)
   const [error, setError] = useState('')
   const [open, setOpen] = useState<Seen | null>(null)
+  const [sharing, setSharing] = useState<Found | null>(null)
   useEffect(() => {
     setFound(null)
     setError('')
@@ -55,10 +57,16 @@ export function Search({ text }: { text: string }) {
             </div>
             <span className="hidden text-sm text-muted md:block">{day(f.modified)}</span>
             <span className="w-16 text-right text-sm text-muted">{f.is_dir ? '' : size(f.size)}</span>
+            {f.root === null && (
+              <button className="btn-icon" aria-label={`Share ${f.name}`} title="Share or make a public link" onClick={() => setSharing(f)}>
+                <Share2 size={16} />
+              </button>
+            )}
           </li>
         ))}
       </ul>
       {open && <Viewer file={open} onClose={() => setOpen(null)} />}
+      {sharing && <Sharing node={sharing} onClose={() => setSharing(null)} />}
     </Page>
   )
 }

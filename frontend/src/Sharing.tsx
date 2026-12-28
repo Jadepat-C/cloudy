@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Copy, Eye, Link2, Trash2, Users, X } from 'lucide-react'
-import { api, errorText, isOffice, when, type Node, type Perm } from './api'
+import { api, errorText, when, type Node, type Perm } from './api'
 import { Choice, type Option } from './Choice'
 import { Dialog, tell } from './ui'
 
@@ -28,7 +28,7 @@ const RIGHTS: Record<Perm, string> = { read: 'see', download: 'download', commen
 
 /** What a public link can allow, for this item. */
 function levels(node: { name: string; is_dir?: boolean }): Option[] {
-  const change = node.is_dir ? 'See, download and edit the documents inside. Nothing is added, renamed or deleted.' : 'See, download and change this document.'
+  const change = node.is_dir ? 'See, download and change what is inside files. Nothing is added, renamed or deleted.' : 'See, download and change what is in this file. Earlier versions are kept.'
   return [
     { value: 'view', label: 'View only', about: 'Look in the browser. No download button.' },
     { value: 'download', label: 'View and download', about: 'Look and download. No changes.' },
@@ -36,9 +36,10 @@ function levels(node: { name: string; is_dir?: boolean }): Option[] {
       ? [
           { value: 'contribute', label: 'Download and upload', about: 'See, download and add files. Can’t change or delete anything.' },
           { value: 'upload', label: 'Upload only', about: 'Add files. Can’t see what’s inside.' },
+          { value: 'collect', label: 'Fill in and upload', about: 'Fill in the documents here and add files. Nothing is renamed or deleted. Everyone with this link sees and can change everything in the folder.' },
         ]
       : []),
-    ...(node.is_dir || (isOffice(node.name) && /\.(docx|xlsx|pptx)$/i.test(node.name)) ? [{ value: 'edit', label: 'Can edit', about: `${change} Anyone with the link can do this.` }] : []),
+    { value: 'edit', label: 'Can edit', about: `${change} Anyone with the link can do this.` },
   ]
 }
 // by the strongest right held: editing includes commenting, whether or not it was written down
@@ -219,7 +220,7 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
                   onChange={(v) => {
                     setLevel(v)
                     // one that can change things shouldn't live for ever unless that is chosen
-                    if (v === 'edit' && !days) setDays('7')
+                    if ((v === 'edit' || v === 'collect') && !days) setDays('7')
                   }}
                   className="w-full"
                 />
@@ -273,7 +274,7 @@ export function Sharing({ node, onClose, links = true }: { node: { id: string; n
                   <Trash2 size={16} />
                 </button>
                 <Choice label={`Access of ${l.name || 'link'}`} value={l.access} options={levels(node as { name: string; is_dir?: boolean })} onChange={(v) => void run(api(`/links/${l.id}`, { access: v }, 'PATCH'))} className="w-full" />
-                {l.access === 'edit' && !l.expires && <p className="order-last w-full text-xs text-danger">Anyone with this link can change these files, with no end date.</p>}
+                {(l.access === 'edit' || l.access === 'collect') && !l.expires && <p className="order-last w-full text-xs text-danger">Anyone with this link can change these files, with no end date.</p>}
               </li>
             ))}
           </ul>

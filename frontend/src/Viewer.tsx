@@ -1,5 +1,6 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { useEffect, useRef, useState } from 'react'
+import { Sharing } from './Sharing'
 import { api, contentUrl, fail, features, fileKind, isDocument, thumbUrl, type Node } from './api'
 
 /** One file to look at, and where it is. */
@@ -9,6 +10,7 @@ export type Seen = Node & { root: string | null; download: boolean }
 export function Viewer({ file, around = [], onClose }: { file: Seen; around?: Seen[]; onClose: () => void }) {
   const [current, setCurrent] = useState(file)
   const ref = useRef<HTMLDialogElement>(null)
+  const [sharing, setSharing] = useState(false)
   const at = around.findIndex((f) => f.id === current.id)
   const step = (by: number) => {
     const next = around[at + by]
@@ -18,6 +20,7 @@ export function Viewer({ file, around = [], onClose }: { file: Seen; around?: Se
     if (!ref.current?.open) ref.current?.showModal()
   }, [])
   return (
+    <>
     <dialog
       ref={ref}
       onClose={onClose}
@@ -55,6 +58,12 @@ export function Viewer({ file, around = [], onClose }: { file: Seen; around?: Se
             Download
           </a>
         )}
+        {/* only one's own: for what others shared, the lists know whether it may be passed on */}
+        {current.root === null && (
+          <button className="btn" onClick={() => setSharing(true)}>
+            Share
+          </button>
+        )}
         <button className="btn" onClick={() => ref.current?.close()}>
           Close
         </button>
@@ -63,6 +72,9 @@ export function Viewer({ file, around = [], onClose }: { file: Seen; around?: Se
         <Content key={current.id} file={current} />
       </div>
     </dialog>
+    {/* beside the viewer, not inside it, so that its keys and closing are its own */}
+    {sharing && <Sharing node={current} onClose={() => setSharing(false)} />}
+    </>
   )
 }
 

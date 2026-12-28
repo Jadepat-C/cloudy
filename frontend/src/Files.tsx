@@ -358,6 +358,11 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
                   {day(n.modified)}
                 </span>
                 <span className="w-16 shrink-0 text-right text-sm text-muted tabular-nums">{n.is_dir ? '' : size(n.size)}</span>
+                {can('share') && !isPrivate(n) && (
+                  <button className="btn-icon" aria-label={`Share ${n.name}`} title="Share or make a public link" onClick={() => setPanel({ view: 'share', node: n })}>
+                    <Share2 size={16} />
+                  </button>
+                )}
                 <Menu label={`Actions for ${n.name}`} items={actions(n)} context={selected.length > 1 && chosen.has(n.id) ? forSelected : undefined} />
               </Row>
             )
