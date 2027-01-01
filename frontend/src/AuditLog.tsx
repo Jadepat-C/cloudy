@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { api, errorText, size, when } from './api'
 
 type Entry = { id: string; at: number; actor: string; kind: string; target: string; detail: string; ip: string | null }
@@ -15,6 +16,8 @@ const TOPICS = [
 
 const WORDS: Record<string, (e: Entry) => string> = {
   sign_in: (e) => `signed in with ${e.detail}`,
+  session_ended: (e) => `signed out ${e.detail || 'one of their other browsers'}`,
+  announcement_saved: (e) => (e.detail ? 'took down the announcement' : 'posted an announcement'),
   sign_out: () => 'signed out',
   sign_in_failed: (e) => `Failed sign-in${e.target ? ` for ${e.target}` : ''} (${e.detail})`,
   link_password_failed: (e) => `Wrong password on a public link to ${e.target}`,
@@ -74,42 +77,41 @@ export function AuditLog() {
     load()
   }, [topic])
   return (
-    <section className="sheet p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">Activity log</h2>
-        <div className="flex gap-2">
-          <select className="field !w-auto !py-1.5 text-sm" aria-label="Show" value={topic} onChange={(e) => setTopic(e.target.value)}>
-            {TOPICS.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <button className="btn" onClick={() => load()}>
-            Refresh
-          </button>
-        </div>
+    <div className="space-y-4">
+      <p className="text-sm text-muted">Sign-ins and changes to accounts, sharing and settings, kept for a year. What happens to a file is in that file’s details.</p>
+      <div className="flex flex-wrap gap-2">
+        <select className="field !w-auto" aria-label="Show" value={topic} onChange={(e) => setTopic(e.target.value)}>
+          {TOPICS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="btn" onClick={() => load()}>
+          <RefreshCw size={14} aria-hidden /> Refresh
+        </button>
       </div>
-      <p className="mt-1 text-sm text-muted">Sign-ins and changes to accounts, sharing and settings, kept for a year. What happens to a file is in that file’s details.</p>
-      {error && <p className="mt-2 text-sm text-danger">{error}</p>}
-      {entries?.length === 0 && <p className="mt-3 text-sm text-muted">Nothing recorded yet.</p>}
-      <ul className="mt-2 text-sm">
-        {entries?.map((e) => (
-          <li key={e.id} className="border-b border-line py-2 break-words">
-            {e.actor && <span className="font-medium">{e.actor} </span>}
-            {(WORDS[e.kind] ?? (() => e.kind))(e)}
-            <span className="block text-muted">
-              {when(e.at)}
-              {e.ip && `, from ${e.ip}`}
-            </span>
-          </li>
-        ))}
-      </ul>
+      {error && <p className="text-sm text-danger">{error}</p>}
+      {entries?.length === 0 && <p className="text-sm text-muted">Nothing recorded yet.</p>}
+      {!!entries?.length && (
+        <ul className="divide-y divide-line rounded-lg border border-line bg-paper">
+          {entries.map((e) => (
+            <li key={e.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-2.5 text-sm">
+              <span className="w-36 shrink-0 text-xs text-muted tabular-nums">{when(e.at)}</span>
+              <span className={`min-w-0 flex-1 basis-60 break-words ${e.kind.endsWith('_failed') ? 'text-danger' : ''}`}>
+                {e.actor && <span className="font-medium">{e.actor} </span>}
+                {(WORDS[e.kind] ?? (() => e.kind))(e)}
+              </span>
+              {e.ip && <span className="font-mono text-xs text-muted">{e.ip}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       {more && (
-        <button className="btn mt-3" onClick={() => load(entries?.at(-1)?.id)}>
+        <button type="button" className="btn" onClick={() => load(entries?.at(-1)?.id)}>
           Show older
         </button>
       )}
-    </section>
+    </div>
   )
 }

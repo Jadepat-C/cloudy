@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { api, ApiError, errorText, type SignInOptions } from './api'
+import { Moon, Sun } from 'lucide-react'
+import { api, ApiError, applyTheme, errorText, type SignInOptions } from './api'
+import { Field, PasswordInput } from './elements'
 import { passkeySignIn, passkeysWork } from './passkeys'
 
 /** Sign in, create the first admin, or create an account (open sign-up or an invite). */
@@ -59,9 +61,11 @@ export function SignIn({ setup, options, invite, failed, onDone }: { setup: bool
         ) : (
           <>
             <p className="text-sm text-muted">We’ll email you a link to choose a new password.</p>
-            <input className="field" placeholder="Username or email" aria-label="Username or email" autoComplete="username" autoCapitalize="none" value={form.username} onChange={set('username')} required autoFocus />
+            <Field label="Username or email">
+              <input className="field" autoComplete="username" autoCapitalize="none" value={form.username} onChange={set('username')} required autoFocus />
+            </Field>
             {error && <p className="text-sm text-danger">{error}</p>}
-            <button className="btn-primary w-full py-2" disabled={busy}>
+            <button className="btn-primary w-full" disabled={busy}>
               Email me a link
             </button>
           </>
@@ -77,22 +81,34 @@ export function SignIn({ setup, options, invite, failed, onDone }: { setup: bool
         {setup && <p className="text-sm text-muted">Create the first administrator. The setup code is in the server log.</p>}
         {password && (
           <>
-            {setup && <input className="field" placeholder="Setup code" value={form.code} onChange={set('code')} required />}
-            <input className="field" placeholder={register ? 'Username' : 'Username or email'} aria-label={register ? 'Username' : 'Username or email'} autoComplete="username" autoCapitalize="none" value={form.username} onChange={set('username')} required />
-            <input className="field" type="password" placeholder="Password" aria-label="Password" autoComplete={register ? 'new-password' : 'current-password'} value={form.password} onChange={set('password')} required />
-            {needCode && <input className="field" placeholder="6-digit or recovery code" autoComplete="one-time-code" autoFocus value={form.code} onChange={set('code')} required />}
+            {setup && (
+              <Field label="Setup code">
+                <input className="field font-mono" autoComplete="off" spellCheck={false} value={form.code} onChange={set('code')} required />
+              </Field>
+            )}
+            <Field label={register ? 'Username' : 'Username or email'}>
+              <input className="field" autoComplete="username" autoCapitalize="none" value={form.username} onChange={set('username')} required />
+            </Field>
+            <Field label="Password" hint={register ? 'At least 8 characters.' : undefined}>
+              <PasswordInput aria-label="Password" autoComplete={register ? 'new-password' : 'current-password'} value={form.password} onChange={set('password')} required />
+            </Field>
+            {needCode && (
+              <Field label="6-digit or recovery code">
+                <input className="field font-mono" autoComplete="one-time-code" autoFocus value={form.code} onChange={set('code')} required />
+              </Field>
+            )}
           </>
         )}
         {error && <p className="text-sm text-danger">{error}</p>}
         {password && (
-          <button className="btn-primary w-full py-2" disabled={busy}>
+          <button className="btn-primary w-full" disabled={busy}>
             {register ? 'Create account' : 'Sign in'}
           </button>
         )}
         {!setup && !invite && options.passkeys && passkeysWork() && (
           <button
             type="button"
-            className="btn w-full py-2"
+            className="btn w-full"
             onClick={() =>
               passkeySignIn().then(onDone, (e) => setError(e instanceof ApiError ? errorText(e) : 'No passkey was used.'))
             }
@@ -102,7 +118,7 @@ export function SignIn({ setup, options, invite, failed, onDone }: { setup: bool
         )}
         {!setup &&
           options.providers.map((p) => (
-            <a key={p.id} className="btn block w-full py-2 text-center" href={`/api/auth/sso/start?provider=${encodeURIComponent(p.id)}${invite ? `&invite=${encodeURIComponent(invite)}` : ''}`}>
+            <a key={p.id} className="btn w-full" href={`/api/auth/sso/start?provider=${encodeURIComponent(p.id)}${invite ? `&invite=${encodeURIComponent(invite)}` : ''}`}>
               {invite ? 'Join' : 'Sign in'} with {p.label}
             </a>
           ))}
@@ -122,10 +138,24 @@ export function SignIn({ setup, options, invite, failed, onDone }: { setup: bool
 
 /** The card in the middle of the page that signing in and its side steps are on. */
 function Box({ onSubmit, children }: { onSubmit?: (e: FormEvent) => void; children: ReactNode }) {
+  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme)
+  const dark = theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
   return (
     <main className="grid min-h-dvh place-items-center p-4">
-      <form onSubmit={onSubmit ?? ((e) => e.preventDefault())} className="w-full max-w-sm space-y-3 rounded-xl border border-line bg-paper p-6 shadow-lg">
-        <h1 className="mb-2 flex items-center justify-center gap-2.5 text-2xl font-semibold">
+      <button
+        type="button"
+        className="btn btn-sm fixed top-4 right-4 !border-transparent !bg-transparent hover:!bg-hover"
+        aria-label={dark ? 'Use the light theme' : 'Use the dark theme'}
+        onClick={() => {
+          const next = dark ? 'light' : 'dark'
+          applyTheme(next)
+          setTheme(next)
+        }}
+      >
+        {dark ? <Sun size={15} /> : <Moon size={15} />}
+      </button>
+      <form onSubmit={onSubmit ?? ((e) => e.preventDefault())} className="w-full max-w-sm space-y-4 rounded-xl border border-line bg-paper p-6 shadow">
+        <h1 className="flex items-center gap-3 text-lg font-semibold">
           <img src="/icon.svg" alt="" className="size-9 rounded-lg" /> Cloudy
         </h1>
         {children}
@@ -158,13 +188,16 @@ function TwoPasswords({ action, save }: { action: string; save: (password: strin
   }
   return (
     <>
-      <input className="field" type="password" placeholder="New password" aria-label="New password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
-      <input className="field" type="password" placeholder="The same again" aria-label="The same again" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), void submit())} />
+      <Field label="New password" hint="At least 8 characters.">
+        <PasswordInput aria-label="New password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
+      </Field>
+      <Field label="Confirm new password">
+        <PasswordInput aria-label="The same again" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), void submit())} />
+      </Field>
       {error && <p className="text-sm text-danger">{error}</p>}
-      <button type="button" className="btn-primary w-full py-2" disabled={busy || password.length < 8} onClick={() => void submit()}>
+      <button type="button" className="btn-primary w-full" disabled={busy || password.length < 8} onClick={() => void submit()}>
         {action}
       </button>
-      <p className="text-center text-xs text-muted">At least 8 characters.</p>
     </>
   )
 }
@@ -203,7 +236,7 @@ export function ConfirmEmail({ token }: { token: string }) {
           {state}
         </p>
       ) : (
-        <button type="button" className="btn-primary w-full py-2" onClick={() => api('/auth/confirm-email', { token }).then(() => setState('Your email address is confirmed.'), (e) => setState(errorText(e)))}>
+        <button type="button" className="btn-primary w-full" onClick={() => api('/auth/confirm-email', { token }).then(() => setState('Your email address is confirmed.'), (e) => setState(errorText(e)))}>
           Confirm my email address
         </button>
       )}

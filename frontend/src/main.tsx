@@ -1,4 +1,4 @@
-import { Bell, ChevronDown, Clock, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, ShieldCheck, Star, Tag, Trash2, UserCog, Users, type LucideIcon, Video } from 'lucide-react'
+import { ChevronDown, Clock, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, Monitor, Moon, NotebookPen, Search as SearchIcon, ShieldCheck, Star, Sun, Tag, Trash2, UserCog, Users, type LucideIcon, Video } from 'lucide-react'
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
@@ -8,7 +8,8 @@ import { Avatar, shownName } from './Avatar'
 import { api, codeText, fail, features, hashFor, type Me, type Shared, type SignInOptions, applyTheme } from './api'
 import { ignoreStrayFiles, MOVED, useDrop, useDropItems } from './dnd'
 import { Editor } from './Editor'
-import { Inbox, type Notifications } from './Inbox'
+import { Announcement } from './Announcement'
+import { Notifications } from './Notifications'
 import { ChoosePassword, ConfirmEmail, ResetPassword, SignIn } from './Auth'
 import { Files, remove } from './Files'
 import { FolderTree } from './FolderTree'
@@ -107,15 +108,6 @@ function App() {
     return () => removeEventListener('cloudy:signed-out', refresh)
   }, [refresh, page === 'link'])
 
-  const [unread, setUnread] = useState(0)
-  const count = useCallback(() => void api<Notifications>('/notifications').then((n) => setUnread(n.unread), () => {}), [])
-  useEffect(() => {
-    if (state !== 'in') return
-    count()
-    const timer = setInterval(() => document.visibilityState === 'visible' && count(), 30000)
-    return () => clearInterval(timer)
-  }, [state, count, page])
-  const read = useCallback(() => setUnread(0), [])
   const top = useDrop(null, '', 'My files')
   const photos = useDrop(null, 'Photos', 'Photos')
   const videos = useDrop(null, 'Videos', 'Videos')
@@ -165,9 +157,9 @@ function App() {
   }
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-paper px-3 md:grid md:grid-cols-[1fr_minmax(0,30rem)_1fr] md:px-4">
-        <a href="#/files" className="flex items-center gap-2 text-lg font-semibold">
-          <img src="/icon.svg" alt="" className="size-7 rounded-md" />
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-paper px-3 md:grid md:grid-cols-[1fr_minmax(0,30rem)_1fr] md:px-4">
+        <a href="#/files" className="flex items-center gap-2 font-semibold">
+          <img src="/icon.svg" alt="" className="size-6 rounded-md" />
           <span className="hidden sm:inline">Cloudy</span>
         </a>
         <form
@@ -180,26 +172,35 @@ function App() {
           }}
         >
           <SearchIcon size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" />
-          <input className="field !bg-paper-2 !py-1.5 !pl-9 !text-sm" type="search" name="q" placeholder="Search names and contents" aria-label="Search names and contents" />
+          <input className="field !h-8 !bg-paper-2 !pl-9" type="search" name="q" placeholder="Search names and contents" aria-label="Search names and contents" />
         </form>
         <div className="flex items-center justify-end gap-1">
-          <a href="#/inbox" className={`btn-icon relative ${page === 'inbox' ? '!bg-accent-soft !text-ink' : ''}`} aria-label={unread ? `Inbox, ${unread} new` : 'Inbox'} title="Inbox">
-            <Bell size={18} />
-            {unread > 0 && <span className="absolute top-0.5 right-0.5 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] leading-4 font-semibold text-white">{unread}</span>}
-          </a>
+          <Notifications />
           <Menu
             label="Your account"
-            className="flex size-8 cursor-pointer items-center justify-center rounded-full"
+            className="flex size-7 cursor-pointer items-center justify-center rounded-full"
             items={[
-              { label: `${shownName(me)}: profile`, icon: UserCog, href: '#/profile' },
+              { label: shownName(me), heading: true },
+              { label: 'Profile', icon: UserCog, href: '#/profile' },
               me.is_admin && { label: 'Admin', icon: ShieldCheck, href: '#/admin' },
-              { label: 'Sign out', icon: LogOut, onSelect: signOut },
+              { label: 'Theme', heading: true, line: true },
+              ...([['light', 'Light', Sun], ['dark', 'Dark', Moon], ['system', 'Same as this device', Monitor]] as const).map(([theme, label, icon]) => ({
+                label,
+                icon,
+                checked: me.theme === theme,
+                onSelect: () => {
+                  applyTheme(theme)
+                  void api('/me/profile', { theme }).then(refresh, fail)
+                },
+              })),
+              { label: 'Sign out', icon: LogOut, onSelect: signOut, line: true },
             ]}
           >
-            <Avatar person={me} size={32} />
+            <Avatar person={me} size={28} />
           </Menu>
         </div>
       </header>
+      <Announcement />
       <div className="flex min-h-0 flex-1">
         <nav className="hidden w-56 shrink-0 flex-col gap-0.5 overflow-y-auto p-3 md:flex" aria-label="Places">
           {places.map((p) => {
@@ -231,8 +232,6 @@ function App() {
         <Gallery key={page} kind={page} />
       ) : page === 'search' ? (
         <Search text={rest.join('/')} />
-      ) : page === 'inbox' ? (
-        <Inbox onRead={read} />
       ) : page === 'trash' ? (
         <Trash />
       ) : page === 'profile' || page === 'sso' ? (

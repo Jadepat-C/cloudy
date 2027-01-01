@@ -186,7 +186,7 @@ def start(data):
     env = dict(os.environ, DATABASE_URL=f"postgres://cloudy:cloudy@127.0.0.1:55433/{DB}", DATA_DIR=data, BIND_ADDR=f"127.0.0.1:{PORT}",
                PUBLIC_ORIGIN=ORIGIN, SETUP_CODE="e2e-code", SECRET_KEY="11" * 32, RUST_LOG="cloudy=warn",
                ONLYOFFICE_URL=DS, ONLYOFFICE_JWT_SECRET=DS_SECRET, SMTP_URL=f"smtp://127.0.0.1:{SMTP}", SMTP_FROM="Cloudy <cloudy@example.test>",
-               WORKER_URL=f"http://127.0.0.1:{WORKER}", WORKER_CLOUDY_URL=f"http://127.0.0.1:{PORT}", INDEX_QUIET="0", INDEX_EVERY="1", VIDEO_CONVERT="true", GOOGLE_BASE_URL=GOOGLE)
+               WORKER_URL=f"http://127.0.0.1:{WORKER}", WORKER_CLOUDY_URL=f"http://127.0.0.1:{PORT}", INDEX_QUIET="0", INDEX_EVERY="1", VIDEO_CONVERT="true", GOOGLE_BASE_URL=GOOGLE, UPDATE_CHECK="false")
     p = subprocess.Popen([f"{ROOT}/backend/target/debug/cloudy", "serve"], env=env)
     for _ in range(12000):
         try:
@@ -657,6 +657,61 @@ def accounts(alice):
     check("with what they had thrown away", post(mira, f"/api/trash/{item['id']}/restore")[0] == 200
           and open(f"{data}/files/mira/Files from nils/old.txt").read() == "thrown away")
     check("the name can be used again", admin_post("", {"username": "nils", "password": "password-nils2"})[0] == 200)
+
+def devices_and_server(alice):
+    """Signed-in browsers and device passwords, emptying the trash, notifications, storage and system."""
+    vic = person(alice, "vic")
+    phone = req("POST", "/api/login", {"username": "vic", "password": "password-vic"}, headers={"User-Agent": "Phone/1.0"})[2]["set-cookie"].split(";")[0]
+    req("POST", "/api/login", {"username": "vic", "password": "wrong-password"}, headers={"User-Agent": "Stranger/1.0"})
+    seen = lambda who=vic: get(who, "/api/me/logins")[1]
+    r = seen()
+    check("signed-in browsers are listed", len(r["sessions"]) == 2 and [s["current"] for s in r["sessions"]].count(True) == 1 and "Phone/1.0" in [s["agent"] for s in r["sessions"]])
+    check("with a history, failures included", ("sign_in_failed", "Stranger/1.0") in [(e["kind"], e["agent"]) for e in r["log"]]
+          and ("sign_in", "Phone/1.0") in [(e["kind"], e["agent"]) for e in r["log"]])
+    other = next(s["id"] for s in r["sessions"] if not s["current"])
+    wes = person(alice, "wes")
+    check("nobody else's can be ended", req("DELETE", f"/api/me/sessions/{other}", cookie=wes)[0] == 404
+          and req("DELETE", f"/api/admin/users/vic/sessions/{other}", cookie=wes)[0] == 403 and get(wes, "/api/admin/users/vic/logins")[0] == 403)
+    check("one browser is signed out", req("DELETE", f"/api/me/sessions/{other}", cookie=vic)[0] == 200 and get(phone, "/api/me")[0] == 401 and get(vic, "/api/me")[0] == 200)
+    again = session("/api/login", {"username": "vic", "password": "password-vic"})
+    check("or all the others", post(vic, "/api/me/sessions/end-others")[0] == 200 and get(again, "/api/me")[0] == 401 and get(vic, "/api/me")[0] == 200)
+
+    first = post(vic, "/api/me/app-passwords", {"name": "laptop"})[1]["password"]
+    post(vic, "/api/me/app-passwords", {"name": "tablet"})
+    dav = lambda secret: req("PROPFIND", "/dav/", cookie=None, origin=None, headers={"Depth": "0", "Authorization": "Basic " + base64.b64encode(f"vic:{secret}".encode()).decode()})[0]
+    check("a device password works", dav(first) == 207)
+    theirs = get(alice, "/api/admin/users/vic/logins")[1]
+    check("an admin sees the devices", [p["name"] for p in theirs["passwords"]] == ["laptop", "tablet"] and not any(s["current"] for s in theirs["sessions"]))
+    check("and removes one", req("DELETE", f"/api/admin/users/vic/app-passwords/{theirs['passwords'][0]['id']}", cookie=alice)[0] == 200 and dav(first) == 401)
+    check("and a session", req("DELETE", f"/api/admin/users/vic/sessions/{theirs['sessions'][0]['id']}", cookie=alice)[0] == 200 and get(vic, "/api/me")[0] == 401)
+    vic = session("/api/login", {"username": "vic", "password": "password-vic"})
+    check("all removed at once", req("DELETE", "/api/me/app-passwords", cookie=vic)[0] == 200 and seen(vic)["passwords"] == [])
+
+    upload(vic, "one.txt", b"1"); upload(vic, "two.txt", b"22")
+    check("files to throw away", wait(lambda: {e["name"] for e in listing(vic)} >= {"one.txt", "two.txt"}))
+    upload(wes, "kept.txt", b"k"); wait(lambda: listing(wes) != [])
+    post(vic, "/api/trash", {"path": "one.txt"}); post(vic, "/api/trash", {"path": "two.txt"}); post(wes, "/api/trash", {"path": "kept.txt"})
+    check("the trash empties in one go", post(vic, "/api/trash/empty") == (200, {"ok": True, "removed": 2}) and get(vic, "/api/trash")[1] == [])
+    check("only one's own", len(get(wes, "/api/trash")[1]) == 1)
+
+    upload(vic, "news.txt", b"n"); wait(lambda: any(e["name"] == "news.txt" for e in listing(vic)))
+    post(vic, f"/api/nodes/{node_id(vic, '', 'news.txt')}/shares", {"user": "wes", "perms": ["read"]})
+    news = lambda: get(wes, "/api/notifications")[1]
+    n = news()["items"][0]
+    check("one notification is read", post(wes, "/api/notifications/read", {"id": n["id"]})[0] == 200 and news()["unread"] == 0)
+    check("others' are untouched", post(vic, "/api/notifications/clear", {"id": n["id"]})[0] == 200 and len(news()["items"]) == 1)
+    check("and dismissed", post(wes, "/api/notifications/clear", {})[0] == 200 and news()["items"] == [])
+
+    s, st = get(alice, "/api/admin/storage")
+    check("storage is reported", s == 200 and st["disk_total"] > st["disk_free"] > 0 and any(f["name"] == "vic" and f["files"] >= 1 for f in st["folders"]), f"{s}")
+    s, sy = get(alice, "/api/admin/system")
+    check("so is the system", s == 200 and sy["version"] and sy["latest"] is None and sy["users"] >= 3 and sy["office"] is True, f"{s} {sy}")
+    check("only for admins", get(wes, "/api/admin/storage")[0] == 403 and get(wes, "/api/admin/system")[0] == 403
+          and post(wes, "/api/admin/announcement", {"text": "x", "level": "info"})[0] == 403)
+    say = lambda **a: post(alice, "/api/admin/announcement", a)[0]
+    check("an announcement reaches everyone", say(text="Down at noon", level="warning") == 200 and get(wes, "/api/announcement")[1]["text"] == "Down at noon")
+    check("until its time", say(text="old", level="info", until=1000) == 200 and get(wes, "/api/announcement")[1] is None)
+    check("and comes down", say(text="", level="info") == 200 and get(wes, "/api/announcement")[1] is None and say(text="x", level="shout") == 400)
 
 def custom_roles(alice):
     owner, guest, mid = person(alice, "rowner"), person(alice, "rguest"), person(alice, "rmid")
@@ -1618,6 +1673,7 @@ try:
     find_and_view(alice)
     signing_in(alice)
     accounts(alice)
+    devices_and_server(alice)
     custom_roles(alice)
     webhooks(alice)
     notes(alice)

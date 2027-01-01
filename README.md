@@ -20,6 +20,8 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 - With Docker Compose, the file folder is closed to other accounts on the server. Files are not encrypted: for that,
   put them on an encrypted disk
 - An activity log for administrators: sign-ins, and changes to accounts, sharing and settings
+- A list of signed-in browsers and a sign-in history for each person, with sign-out and WebDAV password removal
+- Storage and system pages for administrators, and an announcement banner. The system page asks GitHub for the latest release; `UPDATE_CHECK=false` turns that off
 - WebDAV, installable web app
 - Thumbnails and previews, a viewer for pictures, video, audio, PDF and text, and a Photos page
 - [Search by name and by content](docs/SEARCH.md), including text in scans and photos (OCR), Thai included

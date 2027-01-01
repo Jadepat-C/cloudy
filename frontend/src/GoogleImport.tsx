@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, fail } from './api'
+import { Field, PasswordInput } from './elements'
 import { Card, useAction } from './ui'
 
 type Progress = { running: boolean; found: number; copied: number; already_there: number; problems: string[] }
@@ -34,7 +35,7 @@ export function GoogleImport({ admin }: { admin: boolean }) {
     <Card title="Import from Google Drive">
       <p className="text-sm text-muted">Copies the files you own into “Google Drive” in My files. Your Drive is only read. Run it again to bring over what has changed.</p>
       {status.configured && (
-        <button className="btn" disabled={p?.running} onClick={() => run(async () => (location.assign((await api<{ url: string }>('/import/google', {})).url), ''))}>
+        <button className="btn-primary" disabled={p?.running} onClick={() => run(async () => (location.assign((await api<{ url: string }>('/import/google', {})).url), ''))}>
           {p?.running ? 'Importing…' : 'Sign in to Google and import'}
         </button>
       )}
@@ -56,8 +57,12 @@ export function GoogleImport({ admin }: { admin: boolean }) {
             <p className="text-sm break-words text-muted">
               Needs an OAuth client of type “Web application” from the Google Cloud console, with this redirect address: <code>{status.redirect_uri}</code> (see docs/IMPORT.md).
             </p>
-            <input className="field" placeholder="Client ID" aria-label="Google client ID" value={id} onChange={(e) => setId(e.target.value)} />
-            <input className="field" type="password" placeholder="Client secret" aria-label="Google client secret" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />
+            <Field label="Client ID">
+              <input className="field" aria-label="Google client ID" value={id} onChange={(e) => setId(e.target.value)} />
+            </Field>
+            <Field label="Client secret">
+              <PasswordInput aria-label="Google client secret" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />
+            </Field>
             <button className="btn">Save Google client</button>
           </form>
         ) : (

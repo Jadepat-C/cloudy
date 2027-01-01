@@ -23,6 +23,15 @@ const PAGE: i64 = 100;
 
 tokio::task_local! {
     static ADDRESS: String;
+    static AGENT: String;
+}
+
+/// Where the current request comes from, and with what.
+pub fn from_ip() -> Option<String> {
+    ADDRESS.try_with(Clone::clone).ok()
+}
+pub fn from_agent() -> Option<String> {
+    AGENT.try_with(Clone::clone).ok().filter(|a| !a.is_empty())
 }
 
 /// Notes where each request comes from, by the same proxy rules as the rate limits.
@@ -30,7 +39,9 @@ pub async fn address(State(app): State<App>, req: Request, next: Next) -> Respon
     match req.extensions().get::<ConnectInfo<SocketAddr>>() {
         Some(peer) => {
             let ip = throttle::client_ip(peer.0, req.headers(), app.cfg.trust_proxy).to_string();
-            ADDRESS.scope(ip, next.run(req)).await
+            let agent = req.headers().get(axum::http::header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+            let agent: String = agent.chars().take(300).collect();
+            ADDRESS.scope(ip, AGENT.scope(agent, next.run(req))).await
         }
         None => next.run(req).await,
     }
@@ -43,13 +54,14 @@ pub async fn log(db: &PgPool, kind: &str, target: &str, detail: &str) {
 
 pub async fn write(db: &PgPool, actor: &str, kind: &str, target: &str, detail: &str) {
     let cut = |s: &str| s.chars().take(500).collect::<String>();
-    let done = sqlx::query("INSERT INTO audit (id, actor, kind, target, detail, ip) VALUES ($1, $2, $3, $4, $5, $6)")
+    let done = sqlx::query("INSERT INTO audit (id, actor, kind, target, detail, ip, agent) VALUES ($1, $2, $3, $4, $5, $6, $7)")
         .bind(Uuid::now_v7())
         .bind(cut(actor))
         .bind(kind)
         .bind(cut(target))
         .bind(cut(detail))
-        .bind(ADDRESS.try_with(Clone::clone).ok())
+        .bind(from_ip())
+        .bind(from_agent())
         .execute(db)
         .await;
     if let Err(e) = done {
@@ -79,11 +91,11 @@ fn topic(name: &str) -> &'static [&'static str] {
         "failed" => &["sign_in_failed", "link_password_failed"],
         "account" => &[
             "password_changed", "twofa_enabled", "twofa_disabled", "recovery_code_used", "passkey_added", "passkey_removed", "sso_linked",
-            "sso_unlinked", "app_password_created", "app_password_removed", "private_passphrase_set",
+            "sso_unlinked", "session_ended", "app_password_created", "app_password_removed", "private_passphrase_set",
         ],
         "people" => &["user_created", "user_updated", "invite_created", "group_saved", "group_deleted", "quota_set", "team_created"],
         "sharing" => &["share_added", "share_removed", "link_created", "link_changed", "link_removed", "trash_purged", "locked", "unlocked"],
-        "settings" => &["signin_settings", "sso_provider_saved", "sso_provider_removed", "role_saved", "role_removed", "webhook_added", "webhook_removed", "google_client_set"],
+        "settings" => &["signin_settings", "sso_provider_saved", "sso_provider_removed", "role_saved", "role_removed", "announcement_saved", "webhook_added", "webhook_removed", "google_client_set"],
         _ => &[],
     }
 }

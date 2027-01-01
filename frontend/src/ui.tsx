@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom'
 // The shared pieces: dialogs, questions, messages, menus and the shapes pages are made of.
-import { EllipsisVertical, X, type LucideIcon } from 'lucide-react'
+import { Check, EllipsisVertical, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { errorText } from './api'
 
@@ -23,17 +23,15 @@ export function Dialog({ title, onClose, children, side, wide, guard }: { title:
       onCancel={(e) => guard && e.target === ref.current && (e.preventDefault(), onClose())}
       onClick={(e) => e.target === ref.current && (guard ? onClose() : ref.current.close())} className={`${side ? 'drawer' : 'modal rounded-xl'} ${wide ? '!w-[min(56rem,calc(100vw-2rem))] !max-w-none' : ''} border border-line p-0 shadow-xl`}>
       {/* the padding is inside, so that only a click on the backdrop reaches the dialog itself */}
-      <div className="p-5">
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <h2 id={heading} className="min-w-0 pt-1 text-lg font-semibold break-words">
-            {title}
-          </h2>
-          <button className="btn-icon -mr-2" aria-label="Close" onClick={onClose}>
-            <X size={18} />
-          </button>
-        </div>
-        {children}
+      <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3">
+        <h2 id={heading} className="min-w-0 text-base font-semibold break-words">
+          {title}
+        </h2>
+        <button className="shrink-0 cursor-pointer rounded p-1 text-muted hover:bg-hover" aria-label="Close" onClick={onClose}>
+          <X size={18} />
+        </button>
       </div>
+      <div className="p-5">{children}</div>
     </dialog>
   )
 }
@@ -115,7 +113,7 @@ function Ask({ q }: { q: Question }) {
           <button type="button" className="btn" onClick={() => answer(null)}>
             Cancel
           </button>
-          <button className={`btn-primary ${q.danger ? '!bg-danger !text-[light-dark(white,black)]' : ''}`} data-autofocus={q.value === undefined && !q.danger ? true : undefined}>
+          <button className={q.danger ? 'btn-danger' : 'btn-primary'} data-autofocus={q.value === undefined && !q.danger ? true : undefined}>
             {q.action}
           </button>
         </div>
@@ -157,7 +155,23 @@ export function Messages() {
 
 // ---------- menus ----------
 
-export type MenuItem = { label: string; icon?: LucideIcon; danger?: boolean; onSelect?: () => void; href?: string; download?: boolean } | false | null | undefined
+export type MenuItem =
+  | {
+      label: string
+      icon?: LucideIcon
+      danger?: boolean
+      onSelect?: () => void
+      href?: string
+      download?: boolean
+      /** one of a set of choices; the chosen one is ticked */
+      checked?: boolean
+      /** words over a group of items, and a line above them */
+      heading?: boolean
+      line?: boolean
+    }
+  | false
+  | null
+  | undefined
 
 /**
  * A button and the short list it opens. Escape or a click elsewhere closes it; arrow keys move through it.
@@ -229,7 +243,7 @@ export function Menu({ label, items, context, className = 'btn-icon', children }
         popover="auto"
         role="menu"
         aria-label={label}
-        className="menu max-h-[70dvh] min-w-48 overflow-auto rounded-lg border border-line p-1 text-sm shadow-lg"
+        className="menu max-h-[70dvh] min-w-44 overflow-auto rounded-lg border border-line p-1 text-sm shadow-lg"
         onToggle={(e) => setOpen(e.newState === 'open')}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') (e.preventDefault(), move(1))
@@ -239,14 +253,21 @@ export function Menu({ label, items, context, className = 'btn-icon', children }
         {open &&
           ((point.current && context) || items).map((item) => {
             if (!item) return null
+            if (item.heading)
+              return (
+                <div key={item.label} role="presentation" className={`px-2 py-1 text-xs text-muted ${item.line ? 'mt-1 border-t border-line pt-2' : ''}`}>
+                  {item.label}
+                </div>
+              )
             const Icon = item.icon
             const inner = (
               <>
-                {Icon && <Icon size={16} className={item.danger ? '' : 'text-muted'} />}
+                {Icon && <Icon size={14} className={item.danger ? '' : 'text-muted'} />}
                 {item.label}
+                {item.checked && <Check size={14} className="ml-auto text-accent" aria-label="Chosen" />}
               </>
             )
-            const style = `flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left whitespace-nowrap hover:bg-paper-2 focus:bg-paper-2 focus:outline-none ${item.danger ? 'text-danger' : ''}`
+            const style = `flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left whitespace-nowrap hover:bg-hover focus:bg-hover focus:outline-none pointer-coarse:py-2.5 ${item.line ? 'mt-1 border-t border-line' : ''} ${item.danger ? 'text-danger' : ''}`
             return item.href ? (
               <a key={item.label} role="menuitem" className={style} href={item.href} download={item.download} onClick={() => (close(), item.onSelect?.())}>
                 {inner}

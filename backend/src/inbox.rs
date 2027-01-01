@@ -56,15 +56,15 @@ pub async fn tell(app: &App, user: Uuid, kind: &'static str, actor: &str, node: 
 }
 
 pub async fn list(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
-    let rows: Vec<(String, String, Uuid, DateTime<Utc>, bool)> = sqlx::query_as(
-        "SELECT kind, actor, node_id, created_at, read_at IS NULL FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50",
+    let rows: Vec<(Uuid, String, String, Uuid, DateTime<Utc>, bool)> = sqlx::query_as(
+        "SELECT id, kind, actor, node_id, created_at, read_at IS NULL FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50",
     )
     .bind(u.id)
     .fetch_all(&app.db)
     .await?;
     let mut out = Vec::new();
     let mut unread = 0;
-    for (kind, actor, node, at, new) in rows {
+    for (id, kind, actor, node, at, new) in rows {
         // what someone can no longer see is not named
         let Some((n, root, path)) = visible(&app, &u, node).await? else {
             // deleted from one's own folder: that is worth knowing too
@@ -75,13 +75,13 @@ pub async fn list(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value
                 .await?;
             if let Some((name, is_dir)) = gone {
                 unread += i32::from(new);
-                out.push(json!({ "kind": kind, "actor": actor, "node": node, "name": name, "is_dir": is_dir, "trashed": true,
+                out.push(json!({ "id": id, "kind": kind, "actor": actor, "node": node, "name": name, "is_dir": is_dir, "trashed": true,
                                  "own": true, "at": at.timestamp_millis(), "unread": new }));
             }
             continue;
         };
         unread += i32::from(new);
-        out.push(json!({ "kind": kind, "actor": actor, "node": node, "name": n.name, "is_dir": n.is_dir, "root": root, "path": path,
+        out.push(json!({ "id": id, "kind": kind, "actor": actor, "node": node, "name": n.name, "is_dir": n.is_dir, "root": root, "path": path,
                          "own": is_under(&n.path, &u.username), "at": at.timestamp_millis(), "unread": new }));
     }
     Ok(Json(json!({ "unread": unread, "items": out })))
@@ -92,8 +92,23 @@ async fn visible(app: &App, u: &User, node: Uuid) -> AppResult<Option<(Node, Opt
     Ok(access::locate(app, u, &n).await?.map(|(root, path)| (n, root, path)))
 }
 
-pub async fn read_all(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
-    sqlx::query("UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL").bind(u.id).execute(&app.db).await?;
+/// Which notifications: one, or all of one's own.
+#[derive(Deserialize)]
+pub struct Which {
+    id: Option<Uuid>,
+}
+
+pub async fn read(State(app): State<App>, Auth(u): Auth, Json(w): Json<Which>) -> AppResult<Json<Value>> {
+    sqlx::query("UPDATE notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL AND ($2::uuid IS NULL OR id = $2)")
+        .bind(u.id)
+        .bind(w.id)
+        .execute(&app.db)
+        .await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn clear(State(app): State<App>, Auth(u): Auth, Json(w): Json<Which>) -> AppResult<Json<Value>> {
+    sqlx::query("DELETE FROM notifications WHERE user_id = $1 AND ($2::uuid IS NULL OR id = $2)").bind(u.id).bind(w.id).execute(&app.db).await?;
     Ok(Json(json!({ "ok": true })))
 }
 

@@ -26,7 +26,7 @@ use crate::{
     signin, sso, throttle,
 };
 
-const COOKIE: &str = "cloudy_session";
+pub(crate) const COOKIE: &str = "cloudy_session";
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct User {
@@ -61,6 +61,16 @@ impl FromRequestParts<App> for Auth {
         .await?
         .ok_or_else(|| unauthorized("unauthorized"))?;
         crate::activity::set_actor(Some(u.id), &u.username);
+        // for the list of signed-in browsers; a few minutes' precision is enough
+        sqlx::query(
+            "UPDATE sessions SET last_seen = now(), ip = COALESCE($2, ip), agent = COALESCE($3, agent)
+             WHERE token_hash = $1 AND (last_seen IS NULL OR last_seen < now() - interval '5 minutes')",
+        )
+        .bind(token_hash(&token))
+        .bind(crate::audit::from_ip())
+        .bind(crate::audit::from_agent())
+        .execute(&app.db)
+        .await?;
         // with a password someone else chose, there is nothing to do but choose another
         let path = parts.uri.path();
         if !path.ends_with("/me") && !path.ends_with("/me/password") {
@@ -170,9 +180,11 @@ pub(crate) async fn start_session(app: &App, user: Uuid, method: &str) -> AppRes
     crate::activity::set_actor(Some(user), &name);
     crate::audit::write(&app.db, &name, "sign_in", &name, method).await;
     let token = random_token();
-    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, now() + interval '30 days')")
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at, ip, agent) VALUES ($1, $2, now() + interval '30 days', $3, $4)")
         .bind(token_hash(&token))
         .bind(user)
+        .bind(crate::audit::from_ip())
+        .bind(crate::audit::from_agent())
         .execute(&app.db)
         .await?;
     let cookie = Cookie::build((COOKIE, token))
@@ -538,10 +550,15 @@ pub async fn list_users(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
         email_verified: bool,
         created: i64,
         passkeys: i64,
+        seen: Option<i64>,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT username, is_admin, disabled, totp_secret IS NOT NULL AS totp, display_name, color, avatar_id AS avatar, email, email_verified,
-                (extract(epoch FROM created_at) * 1000)::bigint AS created, (SELECT count(*) FROM passkeys p WHERE p.user_id = users.id) AS passkeys
+                (extract(epoch FROM created_at) * 1000)::bigint AS created, (SELECT count(*) FROM passkeys p WHERE p.user_id = users.id) AS passkeys,
+                (extract(epoch FROM greatest(
+                    (SELECT max(s.last_seen) FROM sessions s WHERE s.user_id = users.id),
+                    (SELECT max(a.at) FROM audit a WHERE a.kind = 'sign_in' AND a.target = users.username AND a.at >= users.created_at)
+                )) * 1000)::bigint AS seen
          FROM users ORDER BY username",
     )
     .fetch_all(&app.db)
@@ -552,7 +569,7 @@ pub async fn list_users(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
         .map(|r| {
             if u.is_admin {
                 json!({ "username": r.username, "is_admin": r.is_admin, "disabled": r.disabled, "totp": r.totp, "display_name": r.display_name,
-                        "color": r.color, "avatar": r.avatar, "email": r.email, "email_verified": r.email_verified, "created": r.created, "passkeys": r.passkeys })
+                        "color": r.color, "avatar": r.avatar, "email": r.email, "email_verified": r.email_verified, "created": r.created, "passkeys": r.passkeys, "seen": r.seen })
             } else {
                 json!({ "username": r.username })
             }

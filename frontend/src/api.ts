@@ -52,6 +52,7 @@ const messages: Record<string, string> = {
   too_big_to_edit: 'This file is too big to edit here.',
   not_utf8: "This file isn't UTF-8 text, so it can't be edited here.",
   bad_email: 'That is not an email address.',
+  bad_announcement: 'Keep the message under 500 characters.',
   email_taken: 'Another account already uses that email address.',
   email_unconfirmed: 'Their email address is not confirmed yet. Save it for them under Edit first.',
   no_mail: 'Email isn’t set up on this server. An admin sets it under Admin → Email.',

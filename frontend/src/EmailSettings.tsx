@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Send } from 'lucide-react'
 import { api, errorText, fail, type Me } from './api'
+import { Field, PasswordInput, Switch } from './elements'
 import { useAction } from './ui'
 
 type Settings = { enabled: boolean; host: string; port: number; security: string; username: string; has_password: boolean; from_email: string; from_name: string; from_environment: boolean }
@@ -44,52 +45,44 @@ function Form({ saved, me, reload }: { saved: Settings; me: Me; reload: () => vo
     }
     setSending(false)
   }
-  const label = 'block space-y-1 text-sm'
   return (
-    <div className="max-w-xl space-y-4">
-      <p className="px-1 text-sm text-muted">Cloudy emails people when something is shared with them or they are mentioned. Each person adds their address under Profile → Notifications.</p>
+    <div className="max-w-xl space-y-6">
+      <p className="text-sm text-muted">Cloudy emails people when something is shared with them or they are mentioned. Each person adds their address under Profile → Notifications.</p>
       {saved.from_environment && <p className="sheet p-4 text-sm">Email is currently set by the server’s SMTP_URL. Saving here replaces it.</p>}
       <form className="sheet space-y-4 p-5" onSubmit={save}>
-        <label className="flex items-center gap-2 text-sm font-medium">
-          <input type="checkbox" checked={f.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> Send email
-        </label>
-        <div className="grid grid-cols-[1fr_7rem] gap-3">
-          <label className={label}>
-            <span className="font-medium">Server</span>
+        <Switch checked={f.enabled} onChange={(enabled) => set({ enabled })}>
+          Send email
+        </Switch>
+        <div className="grid grid-cols-[1fr_100px] gap-3">
+          <Field label="Server">
             <input className="field" value={f.host} placeholder="smtp.example.com" autoCapitalize="none" onChange={(e) => set({ host: e.target.value })} />
-          </label>
-          <label className={label}>
-            <span className="font-medium">Port</span>
+          </Field>
+          <Field label="Port">
             <input className="field" type="number" min={1} max={65535} required value={f.port || ''} onChange={(e) => set({ port: Number(e.target.value) })} />
-          </label>
+          </Field>
         </div>
-        <label className={label}>
-          <span className="font-medium">Encryption</span>
+        <Field label="Encryption">
           <select className="field" value={f.security} onChange={(e) => set({ security: e.target.value, port: e.target.value === 'tls' ? 465 : e.target.value === 'starttls' ? 587 : f.port })}>
             <option value="starttls">STARTTLS (usually port 587)</option>
             <option value="tls">SSL/TLS (usually port 465)</option>
             <option value="none">None: only for a server on your own network</option>
           </select>
-        </label>
+        </Field>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className={label}>
-            <span className="font-medium">Username</span>
+          <Field label="Username">
             <input className="field" value={f.username} autoComplete="off" autoCapitalize="none" onChange={(e) => set({ username: e.target.value })} />
-          </label>
-          <label className={label}>
-            <span className="font-medium">Password</span>
-            <input className="field" type="password" value={password} autoComplete="new-password" placeholder={saved.has_password ? 'Saved. Type to replace' : ''} onChange={(e) => setPassword(e.target.value)} />
-          </label>
+          </Field>
+          <Field label="Password">
+            <PasswordInput value={password} autoComplete="new-password" placeholder={saved.has_password ? 'Saved. Type to replace' : ''} onChange={(e) => setPassword(e.target.value)} />
+          </Field>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className={label}>
-            <span className="font-medium">From address</span>
+          <Field label="From address">
             <input className="field" type="email" value={f.from_email} placeholder="cloudy@example.com" onChange={(e) => set({ from_email: e.target.value })} />
-          </label>
-          <label className={label}>
-            <span className="font-medium">From name</span>
+          </Field>
+          <Field label="From name">
             <input className="field" value={f.from_name} placeholder="Cloudy" onChange={(e) => set({ from_name: e.target.value })} />
-          </label>
+          </Field>
         </div>
         <button className="btn-primary">Save</button>
         {message && <p className="text-sm">{message}</p>}
@@ -99,12 +92,12 @@ function Form({ saved, me, reload }: { saved: Settings; me: Me; reload: () => vo
         <p className="text-sm text-muted">Uses the saved settings.</p>
         <div className="flex gap-2">
           <input className="field min-w-0 flex-1" type="email" required aria-label="Send the test to" placeholder="you@example.com" value={to} onChange={(e) => setTo(e.target.value)} />
-          <button className="btn shrink-0" disabled={sending}>
+          <button className="btn" disabled={sending}>
             <Send size={15} aria-hidden /> {sending ? 'Sending…' : 'Send test'}
           </button>
         </div>
         {result && (
-          <p className={`text-sm break-words ${result.ok ? '' : 'text-danger'}`} role="status">
+          <p className={`text-sm break-words ${result.ok ? 'text-[light-dark(#15803d,#4ade80)]' : 'text-danger'}`} role="status">
             {result.ok ? 'Sent. Check the inbox, and the spam folder.' : `Not sent: ${result.error}`}
           </p>
         )}

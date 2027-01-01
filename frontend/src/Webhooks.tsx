@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, fail } from './api'
-import { Card, useAction } from './ui'
+import { Plus, Send, Trash2 } from 'lucide-react'
+import { IconButton, Row, Rows } from './elements'
+import { useAction } from './ui'
 
 type Hook = { id: string; url: string; last_result: string | null }
 
@@ -22,26 +24,13 @@ export function Webhooks() {
     })
   }
   return (
-    <Card title="Webhooks">
+    <div className="max-w-3xl space-y-4">
       <p className="text-sm text-muted">Tell another program when files you can see change. Messages are signed; see docs/WEBHOOKS.md.</p>
-      <ul className="text-sm">
-        {hooks.map((h) => (
-          <li key={h.id} className="flex flex-wrap items-center gap-2 border-b border-line py-1.5">
-            <span className="min-w-0 flex-1 break-all">
-              {h.url} <span className="text-muted">{h.last_result}</span>
-            </span>
-            <button className="btn" onClick={() => run(async () => (await api<{ result: string }>(`/admin/webhooks/${h.id}/test`, {})).result)}>
-              Test
-            </button>
-            <button className="btn" onClick={() => run(async () => (await api(`/admin/webhooks/${h.id}`, undefined, 'DELETE'), load(), 'Removed.'))}>
-              Remove
-            </button>
-          </li>
-        ))}
-      </ul>
       <form className="flex gap-2" onSubmit={submit}>
-        <input className="field" type="url" placeholder="https://…" aria-label="Webhook address" value={url} onChange={(e) => setUrl(e.target.value)} required />
-        <button className="btn whitespace-nowrap">Add webhook</button>
+        <input className="field min-w-0 max-w-md flex-1" type="url" placeholder="https://…" aria-label="Webhook address" value={url} onChange={(e) => setUrl(e.target.value)} required />
+        <button className="btn-primary">
+          <Plus size={15} aria-hidden /> Add webhook
+        </button>
       </form>
       {secret && (
         <p className="rounded-md bg-paper-2 p-2 text-sm break-all">
@@ -49,6 +38,16 @@ export function Webhooks() {
         </p>
       )}
       {message && <p className="text-sm">{message}</p>}
-    </Card>
+      <Rows empty="No webhooks yet.">
+        {hooks.map((h) => (
+          <Row key={h.id} title={h.url} sub={h.last_result}>
+            <button type="button" className="btn btn-sm" onClick={() => run(async () => (await api<{ result: string }>(`/admin/webhooks/${h.id}/test`, {})).result)}>
+              <Send size={13} aria-hidden /> Test
+            </button>
+            <IconButton icon={Trash2} danger label={`Remove ${h.url}`} onClick={() => run(async () => (await api(`/admin/webhooks/${h.id}`, undefined, 'DELETE'), load(), 'Removed.'))} />
+          </Row>
+        ))}
+      </Rows>
+    </div>
   )
 }

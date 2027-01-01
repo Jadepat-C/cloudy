@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, fail, type Perm } from './api'
 import type { Role } from './Sharing'
-import { Card, useAction, confirmAsk } from './ui'
+import { Pencil, Trash2 } from 'lucide-react'
+import { Field, IconButton, Row, Rows, Switch } from './elements'
+import { useAction, confirmAsk } from './ui'
 
 const RIGHTS: [Perm, string][] = [
   ['download', 'Download'],
@@ -30,39 +32,45 @@ export function Roles() {
   }
   const label = (perms: Perm[]) => ['View', ...RIGHTS.filter(([p]) => perms.includes(p)).map((r) => r[1].toLowerCase())].join(', ')
   return (
-    <Card title="Sharing roles">
-      <p className="text-sm text-muted">Besides view, comment, edit, manage and admin. Changing a role changes what everyone who has it can do.</p>
-      <ul className="text-sm">
-        {roles.map((r) => (
-          <li key={r.id} className="flex items-center gap-2 border-b border-line py-1.5">
-            <span className="min-w-0 flex-1">
-              {r.name} <span className="text-muted">{label(r.perms)}</span>
-            </span>
-            <button className="btn" onClick={() => setForm(r)}>
-              Edit
-            </button>
-            <button className="btn" onClick={async () => (await confirmAsk(`Delete the role ${r.name}?`, { body: 'People who have it keep their access.', action: 'Delete', danger: true })) && run(async () => (await api(`/admin/roles/${r.id}`, undefined, 'DELETE'), load(), 'Deleted.'))}>
-              Delete
-            </button>
-          </li>
-        ))}
-      </ul>
-      <form className="space-y-3" onSubmit={submit}>
-        <input className="field" placeholder="Role name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
-        <div className="flex flex-wrap gap-3 text-sm">
-          <label className="flex items-center gap-1">
-            <input type="checkbox" checked disabled /> View
-          </label>
+    <div className="max-w-3xl space-y-4">
+      <p className="text-sm text-muted">Roles offered when sharing, besides view, comment, edit, manage and admin. Changing a role changes what everyone who has it can do.</p>
+      <form className="sheet space-y-3 p-4" onSubmit={submit}>
+        <Field label="Role name">
+          <input className="field max-w-xs" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+        </Field>
+        <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+          <Switch checked disabled onChange={() => {}}>
+            View
+          </Switch>
           {RIGHTS.map(([right, text]) => (
-            <label key={right} className="flex items-center gap-1">
-              <input type="checkbox" checked={form.perms.includes(right)} onChange={(e) => setForm({ ...form, perms: e.target.checked ? [...form.perms, right] : form.perms.filter((p) => p !== right) })} />
+            <Switch key={right} checked={form.perms.includes(right)} onChange={(on) => setForm({ ...form, perms: on ? [...form.perms, right] : form.perms.filter((p) => p !== right) })}>
               {text}
-            </label>
+            </Switch>
           ))}
         </div>
-        <button className="btn">{form.id ? 'Save role' : 'Add role'}</button>
+        <div className="flex gap-2">
+          <button className="btn-primary">{form.id ? 'Save role' : 'Add role'}</button>
+          {form.id && (
+            <button type="button" className="btn" onClick={() => setForm(blank)}>
+              Cancel
+            </button>
+          )}
+        </div>
       </form>
       {message && <p className="text-sm">{message}</p>}
-    </Card>
+      <Rows empty="No roles of your own yet.">
+        {roles.map((r) => (
+          <Row key={r.id} title={r.name} sub={label(r.perms)}>
+            <IconButton icon={Pencil} label={`Edit ${r.name}`} onClick={() => setForm(r)} />
+            <IconButton
+              icon={Trash2}
+              danger
+              label={`Delete ${r.name}`}
+              onClick={async () => (await confirmAsk(`Delete the role ${r.name}?`, { body: 'People who have it keep their access.', action: 'Delete', danger: true })) && run(async () => (await api(`/admin/roles/${r.id}`, undefined, 'DELETE'), load(), 'Deleted.'))}
+            />
+          </Row>
+        ))}
+      </Rows>
+    </div>
   )
 }

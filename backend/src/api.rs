@@ -25,7 +25,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::{accounts, activity, auth, dav, error::AppResult, files, index, inbox, mail, gdrive, notes, office, private, profile, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
+use crate::{accounts, logins, system, activity, auth, dav, error::AppResult, files, index, inbox, mail, gdrive, notes, office, private, profile, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Config {
@@ -88,6 +88,9 @@ pub struct Config {
     /// Let people convert videos their browser can't play. Takes a lot of processor time.
     #[arg(long, env = "VIDEO_CONVERT", default_value_t = false, action = clap::ArgAction::Set)]
     pub video_convert: bool,
+    /// Ask GitHub whether a newer release exists, for Admin → System. Nothing about this server is sent.
+    #[arg(long, env = "UPDATE_CHECK", default_value_t = true, action = clap::ArgAction::Set)]
+    pub update_check: bool,
     /// For tests: a stand-in for Google's servers.
     #[arg(long, env = "GOOGLE_BASE_URL", hide = true)]
     pub google_base: Option<String>,
@@ -374,6 +377,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         Some(url) => Some(Arc::new(mail::Mailer::from_url(url, &cfg.smtp_from).context("SMTP_URL / SMTP_FROM")?)),
         None => None,
     };
+    system::started();
     let app = App {
         office,
         env_mailer,
@@ -423,19 +427,31 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/me/password", post(auth::change_password))
         .route("/me/email", post(inbox::set_email))
         .route("/notifications", get(inbox::list))
-        .route("/notifications/read", post(inbox::read_all))
+        .route("/notifications/read", post(inbox::read))
         .route("/activity/{node}", get(activity::list))
         .route("/office/new", post(office::create))
         .route("/office/{node}", get(office::open))
         .route("/office/{node}/users", get(office::users))
         .route("/office/{node}/mention", post(office::mention))
-        .route("/me/app-passwords", get(auth::app_passwords).post(auth::add_app_password))
+        .route("/me/app-passwords", get(auth::app_passwords).post(auth::add_app_password).delete(logins::end_my_passwords))
         .route("/me/app-passwords/{id}", delete(auth::remove_app_password))
         .route("/me/2fa/setup", post(auth::totp_setup))
         .route("/me/2fa/enable", post(auth::totp_enable))
         .route("/me/2fa/disable", post(auth::totp_disable))
         .route("/users", get(auth::list_users))
         .route("/auth/forgot", post(accounts::forgot))
+        .route("/me/logins", get(logins::mine))
+        .route("/me/sessions/{id}", delete(logins::end_mine))
+        .route("/me/sessions/end-others", post(logins::end_others))
+        .route("/admin/users/{name}/logins", get(logins::theirs))
+        .route("/admin/users/{name}/sessions/{id}", delete(logins::end_theirs))
+        .route("/admin/users/{name}/app-passwords/{id}", delete(logins::end_their_password))
+        .route("/admin/storage", get(system::storage))
+        .route("/admin/system", get(system::system))
+        .route("/announcement", get(system::announcement))
+        .route("/admin/announcement", post(system::save_announcement))
+        .route("/notifications/clear", post(inbox::clear))
+        .route("/trash/empty", post(files::empty_trash))
         .route("/auth/reset", post(accounts::reset))
         .route("/auth/confirm-email", post(accounts::confirm_email))
         .route("/me/email/confirm", post(accounts::resend_confirm))

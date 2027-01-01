@@ -32,6 +32,13 @@ pub struct Settings {
     from_name: String,
 }
 
+static LAST: std::sync::Mutex<Option<(chrono::DateTime<chrono::Utc>, Option<String>)>> = std::sync::Mutex::new(None);
+
+/// When mail was last tried since the server started, and what went wrong.
+pub fn last_send() -> Option<(chrono::DateTime<chrono::Utc>, Option<String>)> {
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub struct Mailer {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
@@ -61,7 +68,9 @@ impl Mailer {
 
     pub async fn send(&self, to: &str, subject: &str, body: String) -> anyhow::Result<()> {
         let message = Message::builder().from(self.from.clone()).to(to.parse()?).subject(subject).body(body)?;
-        self.transport.send(message).await?;
+        let sent = self.transport.send(message).await;
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((chrono::Utc::now(), sent.as_ref().err().map(|e| e.to_string())));
+        sent?;
         Ok(())
     }
 }

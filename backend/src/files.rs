@@ -211,6 +211,36 @@ pub async fn purge(State(app): State<App>, Auth(u): Auth, Path(id): Path<Uuid>) 
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Destroys everything in the trash that this person may destroy. What others deleted from folders they only manage
+/// stays.
+pub async fn empty_trash(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
+    let mut mine = Vec::new();
+    for t in app.lib.all_trashed().await? {
+        if access::granted(&app, &u, &t.path).await? & (READ | MANAGE) == READ | MANAGE && may_purge(&app, &u, &t.path).await? {
+            mine.push((t.id, t.path));
+        }
+    }
+    let count = mine.len();
+    // a closed tab must not leave it half done
+    let (lib, ids): (_, Vec<Uuid>) = (app.lib.clone(), mine.iter().map(|m| m.0).collect());
+    crate::activity::detached(async move {
+        for id in ids {
+            match lib.purge(id).await {
+                // restored or purged meanwhile
+                Ok(()) | Err(crate::library::LibError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    for (_, path) in &mine {
+        crate::audit::log(&app.db, "trash_purged", path, "").await;
+    }
+    Ok(Json(json!({ "ok": true, "removed": count })))
+}
+
 pub async fn versions(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>) -> AppResult<Json<Value>> {
     access::node(&app, &u, node, READ).await?;
     let list = app.lib.versions(node).await?;

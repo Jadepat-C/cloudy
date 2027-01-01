@@ -59,6 +59,8 @@ services:
       # email notifications; empty = off
       SMTP_URL: ${SMTP_URL:-}
       SMTP_FROM: ${SMTP_FROM:-Cloudy <cloudy@localhost>}
+      # Admin → System asks GitHub for the latest release; false = never
+      UPDATE_CHECK: ${UPDATE_CHECK:-true}
     volumes:
       # everything lives on this one mount. On SELinux systems label it once yourself; ":Z" here would relabel
       # every file on each start.

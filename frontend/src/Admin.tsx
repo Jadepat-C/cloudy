@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { Copy, Dices, FolderTree, History, KeyRound, LogOut, Mail, Trash2, Pencil, Plus, Search, ShieldCheck, ShieldOff, UserCheck, UserPlus, UserRound, UserX, Users, UsersRound, Webhook } from 'lucide-react'
+import { Fingerprint, FolderTree, Gauge, HardDrive, MonitorSmartphone, Server, History, KeyRound, LogOut, Mail, Trash2, Pencil, Plus, Search, ShieldCheck, ShieldOff, UserPlus, Users, UsersRound, Webhook } from 'lucide-react'
 import { AuditLog } from './AuditLog'
 import { api, errorText, fail, size, when, type Me } from './api'
 import { Avatar, shownName } from './Avatar'
+import { Field, GeneratedPassword, IconButton, Row, Rows, Switch, Toggle } from './elements'
 import { EmailSettings } from './EmailSettings'
+import { Browsers, History as SignIns, useReport } from './Logins'
+import { StorageTab, SystemTab } from './Server'
 import { Roles } from './Roles'
 import { Sharing } from './Sharing'
 import { SignInSettings } from './SignInSettings'
 import { Tabs } from './Tabs'
-import { ask, Card, confirmAsk, Dialog, Menu, tell, useAction } from './ui'
+import { ask, Card, confirmAsk, Dialog, tell, useAction } from './ui'
 import { Webhooks } from './Webhooks'
 
 const TABS = [
@@ -19,6 +22,8 @@ const TABS = [
   { id: 'email', label: 'Email', icon: Mail },
   { id: 'roles', label: 'Roles', icon: ShieldCheck },
   { id: 'webhooks', label: 'Webhooks', icon: Webhook },
+  { id: 'storage', label: 'Storage', icon: HardDrive },
+  { id: 'system', label: 'System', icon: Server },
   { id: 'activity', label: 'Activity', icon: History },
 ]
 
@@ -26,9 +31,10 @@ export function Admin({ me, section }: { me: Me; section: string }) {
   const at = TABS.find((s) => s.id === section)?.id ?? 'users'
   return (
     <div className="min-h-0 flex-1 overflow-auto">
-      <div className="mx-auto max-w-5xl space-y-4 pb-4">
-        <h1 className="px-1 pt-1 text-xl font-semibold">Admin</h1>
+      <div className="mx-auto max-w-5xl p-2 sm:p-4">
+        <h1 className="sr-only">Admin</h1>
         <Tabs tabs={TABS} at={at} base="admin" label="Admin" />
+        <div className="mt-5 space-y-4">
         {at === 'users' && <UsersTab me={me} />}
         {at === 'groups' && <Groups />}
         {at === 'folders' && <Spaces />}
@@ -36,15 +42,18 @@ export function Admin({ me, section }: { me: Me; section: string }) {
         {at === 'email' && <EmailSettings me={me} />}
         {at === 'roles' && <Roles />}
         {at === 'webhooks' && <Webhooks />}
+        {at === 'storage' && <StorageTab />}
+        {at === 'system' && <SystemTab />}
         {at === 'activity' && <AuditLog />}
+        </div>
       </div>
     </div>
   )
 }
 
-type User = { username: string; display_name: string; color: string; avatar: string | null; email: string | null; email_verified: boolean; is_admin: boolean; disabled: boolean; totp: boolean; passkeys: number; created: number }
+type User = { username: string; display_name: string; color: string; avatar: string | null; email: string | null; email_verified: boolean; is_admin: boolean; disabled: boolean; totp: boolean; passkeys: number; created: number; seen: number | null }
 
-const badge = 'ml-1.5 inline-flex items-center rounded px-1.5 py-px align-middle text-[10px] font-medium'
+const badge = 'ml-1.5 inline-flex items-center rounded bg-green-500/15 px-1.5 py-px align-middle text-[10px] font-medium text-[light-dark(#15803d,#4ade80)]'
 
 function UsersTab({ me }: { me: Me }) {
   const [users, setUsers] = useState<User[] | null>(null)
@@ -54,6 +63,7 @@ function UsersTab({ me }: { me: Me }) {
   const [editing, setEditing] = useState<User | null>(null)
   const [resetting, setResetting] = useState<User | null>(null)
   const [deleting, setDeleting] = useState<User | null>(null)
+  const [looking, setLooking] = useState<User | null>(null)
   const [invite, setInvite] = useState('')
   const load = useCallback(() => void api<User[]>('/users').then(setUsers, fail), [])
   useEffect(load, [load])
@@ -67,41 +77,26 @@ function UsersTab({ me }: { me: Me }) {
       tell(errorText(e), { bad: true })
     }
   }
-  const actions = (u: User) => [
-    { label: 'Edit', icon: Pencil, onSelect: () => setEditing(u) },
-    { label: 'Set password', icon: KeyRound, onSelect: () => setResetting(u) },
-    !!u.email && u.email_verified && !u.disabled && {
-      label: 'Email a password link',
-      icon: Mail,
-      onSelect: async () => {
-        try {
-          await api(`/admin/users/${encodeURIComponent(u.username)}/send-link`, {})
-          tell(`Sent to ${u.email}.`)
-        } catch (e) {
-          tell(errorText(e), { bad: true })
-        }
-      },
-    },
-    {
-      label: 'Sign out everywhere',
-      icon: LogOut,
-      onSelect: async () => (await confirmAsk(`Sign ${u.username} out everywhere?`, { body: 'Browsers are signed out, and passwords made for devices stop working.', action: 'Sign out' })) && void change(u, { sign_out: true }, 'Signed out everywhere.'),
-    },
-    !!u.totp && {
-      label: 'Reset two-factor',
-      icon: ShieldOff,
-      onSelect: async () => (await confirmAsk(`Turn off two-factor sign-in for ${u.username}?`, { action: 'Turn off', danger: true })) && void change(u, { reset_2fa: true }, 'Two-factor sign-in is off.'),
-    },
-    u.disabled
-      ? { label: 'Activate', icon: UserCheck, onSelect: () => void change(u, { disabled: false }, 'Activated.') }
-      : {
-          label: 'Deactivate',
-          icon: UserX,
-          danger: true,
-          onSelect: async () => (await confirmAsk(`Deactivate ${u.username}?`, { body: 'They are signed out and can’t sign in until you activate them again. Their files stay.', action: 'Deactivate', danger: true })) && void change(u, { disabled: true }, 'Deactivated.'),
-        },
-    { label: 'Delete user', icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
-  ]
+  const emailLink = async (u: User) => {
+    try {
+      await api(`/admin/users/${encodeURIComponent(u.username)}/send-link`, {})
+      tell(`Sent to ${u.email}.`)
+    } catch (e) {
+      tell(errorText(e), { bad: true })
+    }
+  }
+  const setActive = async (u: User, on: boolean) => {
+    if (on) return void change(u, { disabled: false }, 'Activated.')
+    if (await confirmAsk(`Deactivate ${u.username}?`, { body: 'They are signed out and can’t sign in until you activate them again. Their files stay.', action: 'Deactivate', danger: true }))
+      void change(u, { disabled: true }, 'Deactivated.')
+  }
+  const setAdmin = async (u: User, on: boolean) => {
+    if (await confirmAsk(on ? `Make ${u.username} an admin?` : `Remove admin from ${u.username}?`, { body: on ? 'Admins manage users, sign-in and server settings.' : 'They keep their account and files.', action: on ? 'Make admin' : 'Remove admin' }))
+      void change(u, { is_admin: on }, 'Saved.')
+  }
+  const resetTwoFactor = async (u: User) => {
+    if (await confirmAsk(`Turn off two-factor sign-in for ${u.username}?`, { action: 'Turn off', danger: true })) void change(u, { reset_2fa: true }, 'Two-factor sign-in is off.')
+  }
 
   const find = q.trim().toLowerCase().replace(/^@/, '')
   const shown = (users ?? []).filter(
@@ -109,12 +104,12 @@ function UsersTab({ me }: { me: Me }) {
   )
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-3">
         <div className="relative w-full max-w-xs">
-          <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-muted" aria-hidden />
-          <input className="field !py-1.5 !pl-9 !text-sm" type="search" placeholder="Search name, username or email" aria-label="Search users" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Search size={15} className="pointer-events-none absolute top-2.5 left-2.5 text-muted" aria-hidden />
+          <input className="field !pl-8" type="search" placeholder="Search name, username or email" aria-label="Search users" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
-        <select className="field !w-auto !py-1.5 !text-sm" aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}>
+        <select className="field !w-auto" aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">Everyone</option>
           <option value="on">Active</option>
           <option value="off">Deactivated</option>
@@ -145,87 +140,110 @@ function UsersTab({ me }: { me: Me }) {
           Works once, for 7 days: <code>{invite}</code>
         </p>
       )}
-      <div className="sheet overflow-x-auto">
+      <div className="sheet relative overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs text-muted">
-              <th className="p-3 font-medium">User</th>
-              <th className="p-3 font-medium">Role</th>
-              <th className="p-3 font-medium">Status</th>
-              <th className="hidden p-3 font-medium sm:table-cell">Created</th>
+              <th className="p-3 font-medium">Display name</th>
+              <th className="p-3 font-medium">Admin</th>
+              <th className="p-3 font-medium">Active</th>
+              <th className="p-3 font-medium whitespace-nowrap">Last active</th>
+              <th className="p-3 font-medium">Created</th>
               <th className="p-3">
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
           <tbody>
-            {shown.map((u) => (
-              <tr key={u.username} className={`border-b border-line last:border-0 ${u.disabled ? 'text-muted' : ''}`}>
-                <td className="p-3">
-                  <div className="flex items-center gap-2">
-                    <Avatar person={u} size={32} />
-                    <div className="min-w-0">
-                      <div className="font-medium">
-                        {shownName(u)}
-                        {u.username === me.username && <span className="ml-1 text-xs text-muted">(you)</span>}
-                        {u.totp && <span className={`${badge} bg-green-500/15 text-[light-dark(#15803d,#4ade80)]`}>2FA</span>}
-                        {u.passkeys > 0 && <span className={`${badge} bg-green-500/15 text-[light-dark(#15803d,#4ade80)]`}>Passkey</span>}
-                      </div>
-                      <div className="truncate text-xs text-muted">
-                        @{u.username}
-                        {u.email && ` · ${u.email}`}
-                        {u.email && !u.email_verified && ' (not confirmed)'}
+            {shown.map((u) => {
+              // your own account is changed under Profile
+              const mine = u.username === me.username
+              return (
+                <tr key={u.username} className="border-b border-line last:border-0">
+                  <td className="p-3">
+                    <div className="flex items-center gap-2">
+                      <Avatar person={u} size={28} />
+                      <div className="min-w-0">
+                        <div className="font-medium whitespace-nowrap">
+                          {shownName(u)}
+                          {mine && <span className="ml-1 text-xs text-muted">(you)</span>}
+                          {u.passkeys > 0 && (
+                            <span title="Passkeys" className={`${badge} gap-0.5`}>
+                              <Fingerprint size={10} aria-hidden /> {u.passkeys}
+                            </span>
+                          )}
+                          {u.totp && (
+                            <span title="Two-factor sign-in is on" className={`${badge} gap-0.5`}>
+                              <ShieldCheck size={10} aria-hidden /> 2FA
+                            </span>
+                          )}
+                        </div>
+                        <div className="max-w-64 truncate text-xs text-muted">
+                          @{u.username}
+                          {u.email && ` · ${u.email}`}
+                          {u.email && !u.email_verified && ' (not confirmed)'}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </td>
-                <td className="p-3">{u.is_admin ? 'Admin' : 'User'}</td>
-                <td className="p-3">{u.disabled ? 'Deactivated' : 'Active'}</td>
-                <td className="hidden p-3 text-xs text-muted sm:table-cell">{when(u.created)}</td>
-                <td className="p-3 text-right">
-                  {/* your own account is changed under Profile */}
-                  {u.username !== me.username && <Menu label={`Actions for ${u.username}`} items={actions(u)} />}
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="p-3">
+                    <Toggle label={`${u.username} is an admin`} checked={u.is_admin} disabled={mine} onChange={(on) => void setAdmin(u, on)} />
+                  </td>
+                  <td className="p-3">
+                    <Toggle label={`${u.username} is active`} checked={!u.disabled} disabled={mine} onChange={(on) => void setActive(u, on)} />
+                  </td>
+                  <td className="p-3 text-xs whitespace-nowrap text-muted">{u.seen ? when(u.seen) : '—'}</td>
+                  <td className="p-3 text-xs whitespace-nowrap text-muted">{when(u.created)}</td>
+                  <td className="p-3">
+                    {!mine && (
+                      <div className="flex justify-end gap-0.5">
+                        <IconButton icon={Pencil} label={`Edit ${u.username}`} onClick={() => setEditing(u)} />
+                        <IconButton icon={MonitorSmartphone} label={`Devices and sign-ins of ${u.username}`} onClick={() => setLooking(u)} />
+                        <IconButton icon={KeyRound} label={`Set a password for ${u.username}`} onClick={() => setResetting(u)} />
+                        {!!u.email && u.email_verified && !u.disabled && <IconButton icon={Mail} label={`Email ${u.username} a password link`} onClick={() => void emailLink(u)} />}
+                        {u.totp && <IconButton icon={ShieldOff} label={`Reset two-factor for ${u.username}`} onClick={() => void resetTwoFactor(u)} />}
+                        <IconButton icon={Trash2} danger label={`Delete ${u.username}`} onClick={() => setDeleting(u)} />
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
-        {users && shown.length === 0 && (
-          <p className="flex items-center justify-center gap-2 p-6 text-sm text-muted">
-            <UserRound size={16} aria-hidden /> No one matches that search.
-          </p>
-        )}
+        {users && shown.length === 0 && <p className="p-6 text-center text-sm text-muted">No one matches that search.</p>}
       </div>
       {creating && <NewUser onClose={() => setCreating(false)} done={load} />}
       {editing && <EditUser user={editing} onClose={() => setEditing(null)} done={load} />}
+      {looking && <Devices user={looking} onClose={() => setLooking(null)} signOut={() => change(looking, { sign_out: true }, 'Signed out everywhere.')} />}
       {resetting && <SetPassword user={resetting} onClose={() => setResetting(null)} done={load} />}
       {deleting && <DeleteUser user={deleting} others={(users ?? []).filter((u) => u.username !== deleting.username && !u.disabled)} me={me.username} onClose={() => setDeleting(null)} done={load} />}
     </>
   )
 }
 
-// no look-alikes: it may be read out or copied by hand
-const generate = () => [...crypto.getRandomValues(new Uint32Array(16))].map((n) => 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n % 55]).join('')
+/** The two buttons at the foot of a dialog. */
+function Foot({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="flex justify-end gap-2 pt-1">
+      <button type="button" className="btn" onClick={onClose}>
+        Cancel
+      </button>
+      {children}
+    </div>
+  )
+}
 
-/** A password an admin types for someone: visible, with a way to make a good one. */
 function TheirPassword({ value, onChange, must, setMust }: { value: string; onChange: (v: string) => void; must: boolean; setMust: (v: boolean) => void }) {
   return (
     <>
-      <div className="space-y-1 text-sm">
-        <span className="font-medium">Password</span>
-        <div className="flex gap-2">
-          <input className="field min-w-0 flex-1" aria-label="Password" autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={8} value={value} onChange={(e) => onChange(e.target.value)} required />
-          <button type="button" className="btn shrink-0" onClick={() => onChange(generate())}>
-            <Dices size={15} aria-hidden /> Generate
-          </button>
-          <button type="button" className="btn-icon shrink-0" aria-label="Copy password" title="Copy" disabled={!value} onClick={() => navigator.clipboard?.writeText(value).then(() => tell('Copied.'))}>
-            <Copy size={15} />
-          </button>
-        </div>
+      <div className="space-y-1">
+        <span className="block text-xs font-medium text-muted">Password</span>
+        <GeneratedPassword value={value} onChange={onChange} />
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={must} onChange={(e) => setMust(e.target.checked)} /> They must choose their own at the next sign-in
-      </label>
+      <Switch checked={must} onChange={setMust}>
+        They must choose their own at the next sign-in
+      </Switch>
     </>
   )
 }
@@ -251,26 +269,61 @@ function NewUser({ onClose, done }: { onClose: () => void; done: () => void }) {
   return (
     <Dialog title="New user" onClose={onClose}>
       <form className="space-y-3" onSubmit={submit}>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Username</span>
+        <Field label="Username">
           <input className="field" data-autofocus autoCapitalize="none" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} required />
-        </label>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Display name</span>
+        </Field>
+        <Field label="Display name">
           <input className="field" maxLength={64} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Email</span>
+        </Field>
+        <Field label="Email" hint="For signing in with their address or with Google.">
           <input className="field" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} required={link} />
-          <span className="block text-xs text-muted">For signing in with their address or with Google.</span>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={link} onChange={(e) => setLink(e.target.checked)} /> Email them a link to choose their password
-        </label>
+        </Field>
+        <Switch checked={link} onChange={setLink}>
+          Email them a link to choose their password
+        </Switch>
         {!link && <TheirPassword value={password} onChange={setPassword} must={must} setMust={setMust} />}
         {message && <p className="text-sm text-danger">{message}</p>}
-        <button className="btn-primary">Create account</button>
+        <Foot onClose={onClose}>
+          <button className="btn-primary">Create account</button>
+        </Foot>
       </form>
+    </Dialog>
+  )
+}
+
+function Devices({ user, onClose, signOut }: { user: User; onClose: () => void; signOut: () => Promise<void> }) {
+  const base = `/admin/users/${encodeURIComponent(user.username)}`
+  const [report, load] = useReport(`${base}/logins`)
+  const drop = (what: string) => api(`${base}/${what}`, undefined, 'DELETE').then(load)
+  return (
+    <Dialog title={`Devices of ${user.username}`} onClose={onClose} wide>
+      {report && (
+        <div className="space-y-4">
+          <p className="text-sm text-muted">Signing out everywhere also stops the passwords made for devices.</p>
+          <Browsers report={report} end={(id) => drop(`sessions/${id}`)} />
+          <Card title="WebDAV passwords">
+            <Rows empty="None.">
+              {report.passwords.map((p) => (
+                <Row key={p.id} title={p.name} sub={p.used ? `last used ${when(p.used)}` : 'never used'}>
+                  <button type="button" className="btn btn-sm" aria-label={`Remove ${p.name}`} onClick={() => void drop(`app-passwords/${p.id}`).catch(fail)}>
+                    Remove
+                  </button>
+                </Row>
+              ))}
+            </Rows>
+          </Card>
+          <SignIns log={report.log} />
+          <button
+            type="button"
+            className="btn-danger"
+            onClick={async () => {
+              if (await confirmAsk(`Sign ${user.username} out everywhere?`, { body: 'Browsers are signed out, and passwords made for devices stop working.', action: 'Sign out', danger: true })) await signOut().then(load)
+            }}
+          >
+            <LogOut size={14} aria-hidden /> Sign out everywhere
+          </button>
+        </div>
+      )}
     </Dialog>
   )
 }
@@ -295,7 +348,9 @@ function SetPassword({ user, onClose, done }: { user: User; onClose: () => void;
         <p className="text-sm text-muted">They are signed out everywhere, and their passkeys and single sign-on connections are removed.</p>
         <TheirPassword value={password} onChange={setPassword} must={must} setMust={setMust} />
         {message && <p className="text-sm text-danger">{message}</p>}
-        <button className="btn-primary">Set password</button>
+        <Foot onClose={onClose}>
+          <button className="btn-primary">Set password</button>
+        </Foot>
       </form>
     </Dialog>
   )
@@ -321,8 +376,7 @@ function DeleteUser({ user, others, me, onClose, done }: { user: User; others: U
     <Dialog title={`Delete ${user.username}?`} onClose={onClose}>
       <form className="space-y-3" onSubmit={submit}>
         <p className="text-sm text-muted">The account goes for good. No files are erased: everything they had, including their trash, moves into another person’s files. Their public links stop working. Their Private folder stays encrypted, so nobody else can open it.</p>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Give their files to</span>
+        <Field label="Give their files to">
           <select className="field" value={heir} onChange={(e) => setHeir(e.target.value)}>
             {others.map((u) => (
               <option key={u.username} value={u.username}>
@@ -331,17 +385,16 @@ function DeleteUser({ user, others, me, onClose, done }: { user: User; others: U
               </option>
             ))}
           </select>
-        </label>
-        <label className="block space-y-1 text-sm">
-          <span>
-            Type <b>{user.username}</b> to confirm
-          </span>
+        </Field>
+        <Field label={`Type ${user.username} to confirm`}>
           <input className="field" autoComplete="off" autoCapitalize="none" value={typed} onChange={(e) => setTyped(e.target.value)} />
-        </label>
+        </Field>
         {message && <p className="text-sm text-danger">{message}</p>}
-        <button className="btn-primary !bg-danger !text-[light-dark(white,black)]" disabled={busy || typed !== user.username}>
-          Delete user
-        </button>
+        <Foot onClose={onClose}>
+          <button className="btn-danger" disabled={busy || typed !== user.username}>
+            Delete user
+          </button>
+        </Foot>
       </form>
     </Dialog>
   )
@@ -365,20 +418,19 @@ function EditUser({ user, onClose, done }: { user: User; onClose: () => void; do
   return (
     <Dialog title={`Edit ${user.username}`} onClose={onClose}>
       <form className="space-y-3" onSubmit={submit}>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Display name</span>
+        <Field label="Display name">
           <input className="field" data-autofocus maxLength={64} value={name} placeholder={user.username} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Email</span>
+        </Field>
+        <Field label="Email" hint="Saving confirms the address is theirs: they can sign in with it.">
           <input className="field" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} />
-          <span className="block text-xs text-muted">Saving confirms the address is theirs: they can sign in with it.</span>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} /> Admin: manages users, sign-in and team folders
-        </label>
+        </Field>
+        <Switch checked={admin} onChange={setAdmin}>
+          Admin: manages users, sign-in and team folders
+        </Switch>
         {message && <p className="text-sm text-danger">{message}</p>}
-        <button className="btn-primary">Save</button>
+        <Foot onClose={onClose}>
+          <button className="btn-primary">Save</button>
+        </Foot>
       </form>
     </Dialog>
   )
@@ -402,35 +454,37 @@ function Groups() {
     })
   }
   return (
-    <Card title="Groups">
-      <ul className="text-sm">
+    <div className="max-w-3xl space-y-4">
+      <p className="text-sm text-muted">Share with a group to reach everyone in it at once. Saving a group under an existing name replaces its members.</p>
+      <form className="sheet space-y-3 p-4" onSubmit={submit}>
+        <Field label="Group name">
+          <input className="field" value={name} onChange={(e) => setName(e.target.value)} required />
+        </Field>
+        <Field label="Members" hint="Usernames, separated by spaces.">
+          <input className="field" autoCapitalize="none" value={members} onChange={(e) => setMembers(e.target.value)} />
+        </Field>
+        <button className="btn-primary">
+          <Plus size={15} aria-hidden /> Save group
+        </button>
+      </form>
+      {message && <p className="text-sm">{message}</p>}
+      {groups.length === 0 && <p className="rounded-xl border border-dashed border-line p-6 text-center text-sm text-muted">No groups yet.</p>}
+      <Rows>
         {groups.map((g) => (
-          <li key={g.name} className="flex items-center gap-2 border-b border-line py-1.5">
-            <span className="min-w-0 flex-1">
-              {g.name} <span className="text-muted">{g.members.join(', ')}</span>
-            </span>
-            <button
-              className="btn"
+          <Row key={g.name} title={g.name} sub={g.members.join(', ') || 'No members'}>
+            <IconButton
+              icon={Pencil}
+              label={`Edit ${g.name}`}
               onClick={() => {
                 setName(g.name)
                 setMembers(g.members.join(', '))
               }}
-            >
-              Edit
-            </button>
-            <button className="btn" onClick={async () => (await confirmAsk(`Delete the group ${g.name}?`, { action: 'Delete', danger: true })) && run(async () => (await api(`/groups/${encodeURIComponent(g.name)}`, undefined, 'DELETE'), load(), 'Deleted.'))}>
-              Delete
-            </button>
-          </li>
+            />
+            <IconButton icon={Trash2} danger label={`Delete ${g.name}`} onClick={async () => (await confirmAsk(`Delete the group ${g.name}?`, { action: 'Delete', danger: true })) && run(async () => (await api(`/groups/${encodeURIComponent(g.name)}`, undefined, 'DELETE'), load(), 'Deleted.'))} />
+          </Row>
         ))}
-      </ul>
-      <form className="space-y-3" onSubmit={submit}>
-        <input className="field" placeholder="Group name" value={name} onChange={(e) => setName(e.target.value)} required />
-        <input className="field" placeholder="Members (usernames, separated by spaces)" autoCapitalize="none" value={members} onChange={(e) => setMembers(e.target.value)} />
-        <button className="btn">Save group</button>
-      </form>
-      {message && <p className="text-sm">{message}</p>}
-    </Card>
+      </Rows>
+    </div>
   )
 }
 
@@ -457,30 +511,14 @@ function Spaces() {
     run(async () => (await api('/admin/quota', { top, bytes: value ? Math.round(gb * 1e9) : null }), load(), 'Saved.'))
   }
   const row = (top: string, label: string, extra?: ReactNode) => (
-    <li key={top} className="flex items-center gap-2 border-b border-line py-1.5">
-      <span className="min-w-0 flex-1 truncate">
-        {label} <span className="text-muted">{limit(top) === undefined ? '' : `limit ${size(limit(top)!)}`}</span>
-      </span>
+    <Row key={top} title={label} sub={limit(top) === undefined ? 'No limit' : `Limit ${size(limit(top)!)}`}>
       {extra}
-      <button className="btn" onClick={() => setLimit(top, label)}>
-        Limit
-      </button>
-    </li>
+      <IconButton icon={Gauge} label={`Set a limit for ${label}`} onClick={() => setLimit(top, label)} />
+    </Row>
   )
   return (
-    <Card title="Team folders and limits">
-      <ul className="text-sm">
-        {data.teams.map((t) =>
-          row(
-            `Shared/${t.name}`,
-            `Team: ${t.name}`,
-            <button className="btn" onClick={() => setSharing(t)}>
-              Members
-            </button>,
-          ),
-        )}
-        {users.map((u) => row(u, u))}
-      </ul>
+    <div className="max-w-3xl space-y-4">
+      <p className="text-sm text-muted">Folders a team owns together. A limit counts files, earlier versions and trash.</p>
       <form
         className="flex gap-2"
         onSubmit={(e) => {
@@ -488,12 +526,17 @@ function Spaces() {
           run(async () => (await api('/admin/teams', { name }), setName(''), load(), 'Team folder created.'))
         }}
       >
-        <input className="field" placeholder="New team folder" value={name} onChange={(e) => setName(e.target.value)} required />
-        <button className="btn">Create</button>
+        <input className="field max-w-xs" placeholder="New team folder" aria-label="New team folder" value={name} onChange={(e) => setName(e.target.value)} required />
+        <button className="btn-primary">
+          <Plus size={15} aria-hidden /> Create
+        </button>
       </form>
-      <p className="text-sm text-muted">A limit counts files, earlier versions and trash.</p>
       {message && <p className="text-sm">{message}</p>}
+      <h2 className="font-semibold">Team folders</h2>
+      <Rows empty="No team folders yet.">{data.teams.map((t) => row(`Shared/${t.name}`, `Team: ${t.name}`, <IconButton icon={Users} label={`Members of ${t.name}`} onClick={() => setSharing(t)} />))}</Rows>
+      <h2 className="font-semibold">Limits for people</h2>
+      <Rows>{users.map((u) => row(u, u))}</Rows>
       {sharing && <Sharing node={sharing} links={false} onClose={() => setSharing(null)} />}
-    </Card>
+    </div>
   )
 }

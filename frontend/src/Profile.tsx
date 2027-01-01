@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Bell, Camera, Download, KeyRound, MonitorSmartphone, Trash2, UserRound } from 'lucide-react'
 import { api, applyTheme, errorText, fail, when, type Me, type Theme } from './api'
 import { Avatar, COLORS, shownName } from './Avatar'
+import { Field, PasswordInput, Row, Rows, Switch } from './elements'
 import { GoogleImport } from './GoogleImport'
+import { Browsers, History, useReport } from './Logins'
 import { Connections, Passkeys } from './SignInSettings'
 import { Tabs } from './Tabs'
-import { Card, tell, useAction } from './ui'
+import { Card, confirmAsk, tell, useAction } from './ui'
 
 const TABS = [
   { id: 'account', label: 'Account', icon: UserRound },
@@ -19,9 +21,10 @@ export function Profile({ me, refresh, section, notice }: { me: Me; refresh: () 
   const at = TABS.find((s) => s.id === section)?.id ?? 'account'
   return (
     <div className="min-h-0 flex-1 overflow-auto">
-      <div className="mx-auto max-w-2xl space-y-4 pb-4">
-        <h1 className="px-1 pt-1 text-xl font-semibold">Profile</h1>
-        <Tabs tabs={TABS} at={at} base="profile" label="Profile" />
+      <div className="mx-auto max-w-2xl p-2 sm:p-4">
+        <h1 className="mb-3 text-xl font-semibold">Profile</h1>
+        <Tabs tabs={TABS} at={at} base="profile" label="Profile" compact />
+        <div className="mt-5 space-y-6">
         {notice && (
           <p className="sheet p-4 text-sm" role="status">
             {notice}
@@ -37,8 +40,14 @@ export function Profile({ me, refresh, section, notice }: { me: Me; refresh: () 
           </>
         )}
         {at === 'notifications' && <Email me={me} refresh={refresh} />}
-        {at === 'devices' && <Devices me={me} />}
+        {at === 'devices' && (
+          <>
+            <SignedIn />
+            <Devices me={me} />
+          </>
+        )}
         {at === 'import' && <GoogleImport admin={me.is_admin} />}
+        </div>
       </div>
     </div>
   )
@@ -127,18 +136,20 @@ function AccountTab({ me, refresh }: { me: Me; refresh: () => void }) {
           </span>
         </button>
         <div className="min-w-0 space-y-1.5">
-          <div className="truncate font-medium">{shownName(person)}</div>
-          <div className="truncate text-sm text-muted">@{me.username}</div>
+          <div className="truncate font-medium">
+            {shownName(person)} {name && <span className="font-normal text-muted">@{me.username}</span>}
+          </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="btn" onClick={() => input.current?.click()}>
+            <button type="button" className="btn btn-sm" onClick={() => input.current?.click()}>
               <Camera size={14} aria-hidden /> {me.avatar ? 'Change picture' : 'Upload picture'}
             </button>
             {me.avatar && (
-              <button type="button" className="btn" onClick={remove}>
+              <button type="button" className="btn btn-sm !border-transparent !bg-transparent hover:!bg-hover" onClick={remove}>
                 <Trash2 size={14} aria-hidden /> Remove
               </button>
             )}
           </div>
+          <p className="text-xs text-muted">Click or drop an image. It is cut to a square.</p>
         </div>
         <input
           ref={input}
@@ -151,34 +162,32 @@ function AccountTab({ me, refresh }: { me: Me; refresh: () => void }) {
           }}
         />
       </div>
-      <label className="block space-y-1 text-sm">
-        <span className="font-medium">Display name</span>
+      <Field label="Display name">
         <input className="field" value={name} maxLength={64} placeholder={me.username} onChange={(e) => setName(e.target.value)} />
-      </label>
-      <fieldset className="space-y-1.5 text-sm">
-        <legend className="font-medium">Colour</legend>
-        <div className="flex flex-wrap gap-2">
+      </Field>
+      <fieldset className="space-y-1">
+        <legend className="mb-1 text-xs font-medium text-muted">Colour</legend>
+        <div className="flex flex-wrap gap-1.5">
           {COLORS.map((c) => (
             <button
               key={c}
               type="button"
               aria-label={`Colour ${c}`}
               aria-pressed={color === c}
-              className={`size-7 cursor-pointer rounded-full ${color === c ? 'ring-2 ring-ink ring-offset-2 ring-offset-paper' : ''}`}
+              className={`size-6 cursor-pointer rounded-full ${color === c ? 'ring-2 ring-accent ring-offset-1 ring-offset-paper' : ''}`}
               style={{ background: c }}
               onClick={() => setColor(c)}
             />
           ))}
         </div>
       </fieldset>
-      <label className="block space-y-1 text-sm">
-        <span className="font-medium">Theme</span>
+      <Field label="Theme">
         <select className="field" value={me.theme} onChange={(e) => void theme(e.target.value as Theme)}>
           <option value="system">Same as this device</option>
           <option value="light">Light</option>
           <option value="dark">Dark</option>
         </select>
-      </label>
+      </Field>
       <button className="btn-primary">Save</button>
       {message && <p className="text-sm">{message}</p>}
     </form>
@@ -188,26 +197,41 @@ function AccountTab({ me, refresh }: { me: Me; refresh: () => void }) {
 function Password({ me, refresh }: { me: Me; refresh: () => void }) {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
+  const [again, setAgain] = useState('')
   const { message, run } = useAction()
+  const differ = again.length > 0 && next !== again
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (next !== again) return
     run(async () => {
       await api('/me/password', { current, new: next })
       setCurrent('')
       setNext('')
+      setAgain('')
       refresh()
       return 'Password changed. Other devices were signed out.'
     })
   }
   return (
-    <Card title="Password">
-      <form className="space-y-3" onSubmit={submit}>
-        {me.has_password && <input className="field" type="password" placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />}
-        <input className="field" type="password" placeholder="New password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />
-        <button className="btn">{me.has_password ? 'Change password' : 'Set a password'}</button>
-      </form>
+    <form className="sheet space-y-4 p-5" onSubmit={submit}>
+      <h2 className="font-semibold">{me.has_password ? 'Change password' : 'Set a password'}</h2>
+      {me.has_password && (
+        <Field label="Current password">
+          <PasswordInput autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+        </Field>
+      )}
+      <Field label="New password" hint="At least 8 characters.">
+        <PasswordInput autoComplete="new-password" minLength={8} value={next} onChange={(e) => setNext(e.target.value)} required />
+      </Field>
+      <Field label="Confirm new password">
+        <PasswordInput autoComplete="new-password" minLength={8} value={again} onChange={(e) => setAgain(e.target.value)} required />
+      </Field>
+      {differ && <p className="text-sm text-danger">The two passwords differ.</p>}
+      <button className="btn-primary" disabled={next.length < 8 || next !== again}>
+        Save
+      </button>
       {message && <p className="text-sm">{message}</p>}
-    </Card>
+    </form>
   )
 }
 
@@ -229,6 +253,7 @@ function TwoFactor({ me, refresh }: { me: Me; refresh: () => void }) {
   }
   return (
     <Card title={`Two-factor sign-in: ${me.totp ? 'on' : 'off'}`}>
+      <p className="text-sm text-muted">A code from an authenticator app is asked for after your password.</p>
       {!me.totp && !setup && (
         <button className="btn" onClick={() => run(async () => (setSetup(await api('/me/2fa/setup', {})), ''))}>
           Set up
@@ -251,8 +276,17 @@ function TwoFactor({ me, refresh }: { me: Me; refresh: () => void }) {
       )}
       {(me.totp || setup) && (
         <form className="space-y-3" onSubmit={submit}>
-          {(!me.totp || me.has_password) && <input className="field" type={me.totp ? 'password' : 'text'} placeholder={me.totp ? 'Your password' : '6-digit code'} value={value} onChange={(e) => setValue(e.target.value)} required />}
-          <button className="btn">{me.totp ? 'Turn off' : 'Turn on'}</button>
+          {(!me.totp || me.has_password) &&
+            (me.totp ? (
+              <Field label="Your password">
+                <PasswordInput autoComplete="current-password" value={value} onChange={(e) => setValue(e.target.value)} required />
+              </Field>
+            ) : (
+              <Field label="6-digit code">
+                <input className="field font-mono" inputMode="numeric" autoComplete="one-time-code" value={value} onChange={(e) => setValue(e.target.value)} required />
+              </Field>
+            ))}
+          <button className={me.totp ? 'btn' : 'btn-primary'}>{me.totp ? 'Turn off' : 'Turn on'}</button>
         </form>
       )}
       {message && <p className="text-sm">{message}</p>}
@@ -276,12 +310,14 @@ function Email({ me, refresh }: { me: Me; refresh: () => void }) {
   }
   return (
     <Card title="Email notifications">
-      <form className="flex flex-col gap-2" onSubmit={submit}>
-        <input className="field" type="email" placeholder="Email address" aria-label="Email address" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} /> Email me when something is shared with me or someone mentions me
-        </label>
-        <button className="btn self-start">Save email</button>
+      <form className="space-y-4" onSubmit={submit}>
+        <Field label="Email address">
+          <input className="field" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </Field>
+        <Switch checked={notify} onChange={setNotify}>
+          Email me when something is shared with me or someone mentions me
+        </Switch>
+        <button className="btn-primary">Save email</button>
       </form>
       {!me.mail && <p className="text-sm text-muted">Sending email isn't set up on this server yet.</p>}
       {me.email && !me.email_verified && (
@@ -297,6 +333,17 @@ function Email({ me, refresh }: { me: Me; refresh: () => void }) {
       {me.email && me.email_verified && <p className="text-sm text-muted">Confirmed: you can sign in with this address.</p>}
       {message && <p className="text-sm">{message}</p>}
     </Card>
+  )
+}
+
+function SignedIn() {
+  const [report, load] = useReport('/me/logins')
+  if (!report) return null
+  return (
+    <>
+      <Browsers report={report} end={(id) => api(`/me/sessions/${id}`, undefined, 'DELETE').then(load)} endOthers={() => api('/me/sessions/end-others', {}).then(load)} />
+      <History log={report.log} />
+    </>
   )
 }
 
@@ -321,26 +368,35 @@ function Devices({ me }: { me: Me }) {
       <p className="text-sm break-words">
         Address: <code>{location.origin}/dav/</code> · username: <code>{me.username}</code>. Use an app password from here, one per device, not your account password.
       </p>
-      <ul className="text-sm">
+      <Rows empty="No app passwords yet.">
         {list.map((p) => (
-          <li key={p.id} className="flex items-center gap-2 border-b border-line py-1.5">
-            <span className="min-w-0 flex-1 truncate">
-              {p.name} <span className="text-muted">{p.used ? `last used ${when(p.used)}` : 'never used'}</span>
-            </span>
-            <button className="btn" onClick={() => run(async () => (await api(`/me/app-passwords/${p.id}`, undefined, 'DELETE'), load(), ''))}>
+          <Row key={p.id} title={p.name} sub={p.used ? `last used ${when(p.used)}` : 'never used'}>
+            <button type="button" className="btn btn-sm" onClick={() => run(async () => (await api(`/me/app-passwords/${p.id}`, undefined, 'DELETE'), load(), ''))}>
               Revoke
             </button>
-          </li>
+          </Row>
         ))}
-      </ul>
+      </Rows>
       <form className="flex gap-2" onSubmit={submit}>
-        <input className="field" placeholder="Device name" value={name} onChange={(e) => setName(e.target.value)} required />
-        <button className="btn whitespace-nowrap">New app password</button>
+        <input className="field min-w-0 flex-1" placeholder="Device name" aria-label="Device name" value={name} onChange={(e) => setName(e.target.value)} required />
+        <button className="btn">New app password</button>
       </form>
       {made && (
         <p className="rounded-md bg-paper-2 p-2 text-sm break-all">
           Copy it now, it isn't shown again: <code>{made}</code>
         </p>
+      )}
+      {list.length > 0 && (
+        <button
+          type="button"
+          className="btn-danger"
+          onClick={async () => {
+            if (await confirmAsk('Remove all WebDAV passwords?', { body: 'Every drive and sync tool using them is cut off at once.', action: 'Remove all', danger: true }))
+              run(async () => (await api('/me/app-passwords', undefined, 'DELETE'), setMade(''), load(), 'Removed.'))
+          }}
+        >
+          <Trash2 size={14} aria-hidden /> Remove all
+        </button>
       )}
       {message && <p className="text-sm">{message}</p>}
     </Card>

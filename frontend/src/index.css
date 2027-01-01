@@ -24,6 +24,8 @@
   --color-accent-strong: var(--accent-strong);
   --color-accent-soft: var(--accent-soft);
   --color-danger: var(--danger);
+  --color-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.08));
+  --radius-md: 0.375rem;
   --shadow: 0 1px 0 var(--ink-1), 0 1px 3px var(--ink-1);
   --shadow-lg: 0 2px 4px var(--ink-1), 0 10px 24px -6px var(--ink-2);
   --shadow-xl: 0 2px 6px var(--ink-1), 0 18px 40px -10px var(--ink-3);
@@ -73,29 +75,38 @@ input[type='checkbox'], input[type='radio'], progress { accent-color: var(--acce
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent; }
 
 @utility btn {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-paper px-3 py-1.5 text-sm hover:bg-paper-2 disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+  @apply inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-line bg-paper px-3 text-sm font-medium whitespace-nowrap transition-colors hover:bg-hover disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
 }
 @utility btn-primary {
-  @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-transparent bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-strong disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+  @apply inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent bg-accent px-3 text-sm font-medium whitespace-nowrap text-white transition-colors hover:bg-accent-strong disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+}
+@utility btn-danger {
+  @apply inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent bg-[#dc2626] px-3 text-sm font-medium whitespace-nowrap text-white transition-colors hover:bg-[#b91c1c] disabled:opacity-50 disabled:pointer-events-none cursor-pointer;
+}
+/* after one of the above */
+@utility btn-sm {
+  @apply h-7 px-2 text-xs;
 }
 @utility btn-icon {
-  @apply inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-paper-2 hover:text-ink cursor-pointer disabled:opacity-40 disabled:pointer-events-none;
+  @apply inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-ink cursor-pointer disabled:opacity-40 disabled:pointer-events-none;
 }
 @utility field {
-  @apply w-full rounded-md border border-line bg-paper px-3 py-2 text-base placeholder:text-muted;
+  @apply w-full rounded-md border border-line bg-paper px-3 text-sm outline-none placeholder:text-muted focus:ring-2 focus:ring-accent/60 disabled:opacity-60;
+  &:not(textarea) { @apply h-9; }
+  &:is(textarea) { @apply py-2; }
 }
 /* a sheet of paper on the wall */
 @utility sheet {
-  @apply rounded-xl border border-line bg-paper shadow;
+  @apply rounded-xl border border-line bg-paper;
 }
 
-/* dialogs sit in the middle; on a phone they rise from the bottom edge */
+/* dialogs sit near the top of the screen; side panels come from the right, and from below on a phone */
 dialog { margin: auto; color: var(--text); background: var(--surface); }
-dialog::backdrop { background: rgb(10 14 20 / 0.45); }
-dialog.modal { width: min(30rem, calc(100vw - 2rem)); max-height: min(46rem, calc(100dvh - 2rem)); }
+dialog::backdrop { background: rgb(0 0 0 / 0.4); backdrop-filter: blur(1px); }
+dialog.modal { margin: 4dvh auto auto; width: min(28rem, calc(100vw - 24px)); max-height: 92dvh; }
 dialog.drawer { margin: 0 0 0 auto; width: min(26rem, 100vw); height: 100dvh; max-height: none; }
 @media (max-width: 639px) {
-  dialog.modal, dialog.drawer {
+  dialog.drawer {
     margin: auto 0 0; width: 100vw; max-width: none; height: auto; max-height: 88dvh;
     border-radius: 1rem 1rem 0 0; padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
   }
