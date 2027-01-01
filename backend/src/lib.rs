@@ -7,6 +7,7 @@ mod kinds;
 mod text;
 pub mod worker;
 pub mod activity;
+mod accounts;
 pub mod crypto;
 mod inbox;
 mod mail;

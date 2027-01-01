@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end check against a real server on a throwaway database. Needs dev/compose.yaml up and `cargo build`.
 Usage: python3 tests/e2e.py [big-upload-size-in-MB]"""
-import urllib.parse, base64, hashlib, http.client, http.server, io, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, hmac, struct, zipfile, zlib
+import urllib.parse, base64, hashlib, http.client, http.server, io, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, hmac, struct, zipfile, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, ORIGIN, DB = 8091, "http://localhost:8091", "cloudy_e2e"
@@ -576,6 +576,87 @@ def signing_in(alice):
     check("two-factor and invites can be switched off", post(olga, "/api/me/2fa/setup")[0] == 400 and post(alice, "/api/admin/invites")[0] == 400)
     post(alice, "/api/admin/signin", {"totp": True, "invites": True})
     check("the provider is removed", req("DELETE", f"/api/admin/sso/{pid}", cookie=alice)[0] == 200 and setup()["providers"] == [])
+
+def accounts(alice):
+    """Signing in with an email address, choosing a password from a link, and an admin managing accounts."""
+    import email as email_lib
+    def link(page):
+        text = email_lib.message_from_string(mails[-1]).get_payload(decode=True).decode()
+        return re.search(f"#/{page}/([0-9a-f]{{64}})", text).group(1)
+    def arrives(count): return wait(lambda: len(mails) > count)
+    me = lambda who: get(who, "/api/me")[1]
+    login = lambda name, password: req("POST", "/api/login", {"username": name, "password": password})
+    anon = lambda path, body: req("POST", path, body)
+    admin_post = lambda path, body={}: post(alice, f"/api/admin/users{path}", body)
+
+    mira = person(alice, "mira")
+    post(mira, "/api/me/email", {"email": "mira@example.test", "notify": False})
+    check("an address one typed is not a way in", me(mira)["email_verified"] is False and login("mira@example.test", "password-mira")[0] == 401)
+    check("...until the emailed link is used", wait(lambda: any("To: mira@example.test" in m for m in mails)))
+    token = link("confirm")
+    check("confirming", anon("/api/auth/confirm-email", {"token": token})[0] == 200 and me(mira)["email_verified"] is True
+          and anon("/api/auth/confirm-email", {"token": token})[0] == 400)
+    check("then the address signs in, in any case", login("Mira@Example.test", "password-mira")[0] == 200)
+    check("a confirmed address is one person's", admin_post("", {"username": "mira2", "password": "password-mira2", "email": "MIRA@example.test"}) == (409, {"error": "email_taken"}))
+
+    before = len(mails)
+    for who in ("nobody@example.test", "mira@example.test"):
+        check(f"forgot answers alike for {who.split('@')[0]}", anon("/api/auth/forgot", {"login": who})[0] == 200)
+    check("only a real account gets a link", arrives(before))
+    time.sleep(0.5)
+    check("...one of them", len(mails) == before + 1)
+    token = link("reset")
+    check("a short password keeps the link", anon("/api/auth/reset", {"token": token, "password": "short"})[0] == 400)
+    old = session("/api/login", {"username": "mira", "password": "password-mira"})
+    check("the link sets a password", anon("/api/auth/reset", {"token": token, "password": "password-new"})[0] == 200 and login("mira", "password-new")[0] == 200)
+    check("and ends every session", get(old, "/api/me")[0] == 401)
+    check("once", anon("/api/auth/reset", {"token": token, "password": "password-other"})[0] == 400)
+    before = len(mails)
+    check("an admin sends a link", admin_post("/mira/send-link")[0] == 200 and arrives(before))
+    token = link("reset")
+    admin_post("/mira", {"email": "mira@elsewhere.test"})
+    check("a link to an old address is worth nothing", anon("/api/auth/reset", {"token": token, "password": "password-other"})[0] == 400)
+    mira = session("/api/login", {"username": "mira@elsewhere.test", "password": "password-new"})
+    check("only admins manage accounts", post(mira, "/api/admin/users/alice/send-link", {})[0] == 403 and post(mira, "/api/admin/users/alice/delete", {"give_to": "mira"})[0] == 403)
+
+    before = len(mails)
+    check("an account made by invitation", admin_post("", {"username": "nils", "email": "nils@example.test", "send_link": True})[0] == 200 and arrives(before))
+    check("...chooses its own password", anon("/api/auth/reset", {"token": link("reset"), "password": "password-nils"})[0] == 200 and login("nils@example.test", "password-nils")[0] == 200)
+    check("an invitation needs an address", admin_post("", {"username": "nobody", "send_link": True})[0] == 400)
+
+    check("a password to be changed", admin_post("", {"username": "petra", "password": "password-petra", "must_change": True})[0] == 200)
+    petra = session("/api/login", {"username": "petra", "password": "password-petra"})
+    check("...allows nothing else first", me(petra)["must_change"] is True and get(petra, "/api/files?path=") == (403, {"error": "password_change_required"}))
+    check("until it is", post(petra, "/api/me/password", {"new": "password-mine"})[0] == 200 and me(petra)["must_change"] is False and get(petra, "/api/files?path=")[0] == 200)
+    check("signed out everywhere", admin_post("/petra", {"sign_out": True})[0] == 200 and get(petra, "/api/me")[0] == 401 and login("petra", "password-mine")[0] == 200)
+
+    # sign-in with a provider, by address
+    post(alice, "/api/admin/sso", {"enabled": True, "issuer": IDP, "client_id": "cloudy", "client_secret": "idp-secret", "label": "Test"})
+    pid = get(alice, "/api/admin/signin")[1]["providers"][0]["id"]
+    claims = {"sub": "m-1", "email": "Mira@elsewhere.test", "email_verified": True}
+    check("not on an address the provider has not checked", sign_in_with(pid, dict(claims, email_verified=False))[0] == "/#/sso/no_account")
+    where, signed = sign_in_with(pid, claims)
+    check("a known address signs in to its account", where == "/" and me(signed)["username"] == "mira", where)
+    check("not a second provider account on the same address", sign_in_with(pid, dict(claims, sub="m-2"))[0] == "/#/sso/no_account")
+    req("DELETE", f"/api/admin/sso/{pid}", cookie=alice)
+
+    # deleting keeps the files
+    nils = session("/api/login", {"username": "nils", "password": "password-nils"})
+    post(nils, "/api/folders", {"path": "work"})
+    upload(nils, "work/plan.txt", b"the plan")
+    upload(nils, "old.txt", b"thrown away")
+    check("nils's files are there", wait(lambda: {e["name"] for e in listing(nils)} >= {"work", "old.txt"}))
+    post(nils, "/api/trash", {"path": "old.txt"})
+    check("not without an heir", admin_post("/nils/delete", {"give_to": "nils"})[0] == 400 and admin_post("/nils/delete", {"give_to": "ghost"})[0] == 400)
+    check("nor oneself", admin_post("/alice/delete", {"give_to": "mira"})[0] == 400)
+    s, done = admin_post("/nils/delete", {"give_to": "mira"})
+    check("deleted", s == 200 and done["folder"] == "Files from nils" and get(nils, "/api/me")[0] == 401 and login("nils", "password-nils")[0] == 401, f"{s} {done}")
+    check("their files are the heir's", open(f"{data}/files/mira/Files from nils/work/plan.txt").read() == "the plan" and not os.path.exists(f"{data}/files/nils")
+          and "Files from nils" in [e["name"] for e in listing(mira)])
+    item = next(t for t in get(mira, "/api/trash")[1] if t["name"] == "old.txt")
+    check("with what they had thrown away", post(mira, f"/api/trash/{item['id']}/restore")[0] == 200
+          and open(f"{data}/files/mira/Files from nils/old.txt").read() == "thrown away")
+    check("the name can be used again", admin_post("", {"username": "nils", "password": "password-nils2"})[0] == 200)
 
 def custom_roles(alice):
     owner, guest, mid = person(alice, "rowner"), person(alice, "rguest"), person(alice, "rmid")
@@ -1536,6 +1617,7 @@ try:
     recovery(alice, restart)
     find_and_view(alice)
     signing_in(alice)
+    accounts(alice)
     custom_roles(alice)
     webhooks(alice)
     notes(alice)

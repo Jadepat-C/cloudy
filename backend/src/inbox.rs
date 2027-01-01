@@ -11,7 +11,7 @@ use crate::{
     access::{self, is_under},
     api::App,
     auth::{Auth, User},
-    error::{AppResult, bad},
+    error::AppResult,
     library::Node,
 };
 
@@ -104,15 +104,13 @@ pub struct EmailReq {
 }
 
 pub async fn set_email(State(app): State<App>, Auth(u): Auth, Json(r): Json<EmailReq>) -> AppResult<Json<Value>> {
-    let email = r.email.trim();
-    if !email.is_empty() && (email.len() > 254 || email.parse::<lettre::Address>().is_err()) {
-        return Err(bad("bad_email"));
-    }
-    sqlx::query("UPDATE users SET email = NULLIF($2, ''), notify_email = $3 WHERE id = $1")
-        .bind(u.id)
-        .bind(email)
-        .bind(r.notify)
-        .execute(&app.db)
-        .await?;
-    Ok(Json(json!({ "ok": true })))
+    let email = crate::accounts::address(&r.email)?;
+    let (old, verified): (Option<String>, bool) =
+        sqlx::query_as("SELECT email, email_verified FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
+    let changed = !old.unwrap_or_default().eq_ignore_ascii_case(email);
+    // an admin's word is enough for their own; anyone else proves a new one by the link sent to it
+    crate::accounts::set_address(&app, u.id, email, u.is_admin || (verified && !changed)).await?;
+    sqlx::query("UPDATE users SET notify_email = $2 WHERE id = $1").bind(u.id).bind(r.notify).execute(&app.db).await?;
+    let sent = changed && !email.is_empty() && !u.is_admin && crate::accounts::send_link(&app, u.id, "confirm", 24).await?;
+    Ok(Json(json!({ "ok": true, "confirm_sent": sent })))
 }

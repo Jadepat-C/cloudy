@@ -84,6 +84,7 @@ export function SignInSettings() {
         </label>
       ))}
       <h3 className="pt-2 font-medium">Single sign-on providers (OpenID Connect)</h3>
+      <p className="text-sm text-muted">Someone whose confirmed email address matches is signed in to their account. Accounts with two-factor codes connect the provider from Profile → Security instead.</p>
       <p className="text-sm break-words text-muted">
         Redirect address to enter at the provider: <code>{settings.redirect_uri}</code>
       </p>
@@ -123,9 +124,16 @@ export function SignInSettings() {
           </div>
         </form>
       ) : (
-        <button className="btn" onClick={() => setForm(empty)}>
-          Add a provider
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {!settings.providers.some((p) => p.issuer.includes('accounts.google.com')) && (
+            <button className="btn" onClick={() => setForm({ ...empty, label: 'Google', issuer: 'https://accounts.google.com', enabled: true })}>
+              Add Google
+            </button>
+          )}
+          <button className="btn" onClick={() => setForm(empty)}>
+            Add a provider
+          </button>
+        </div>
       )}
       {message && <p className="text-sm">{message}</p>}
     </Card>

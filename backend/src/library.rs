@@ -424,6 +424,40 @@ impl Library {
         .await?)
     }
 
+    /// Moves a person's whole top folder into another's, for an account that is being removed. Locks and versions go
+    /// with it, and so does what is in their trash, which the new owner can then restore. Returns the folder's new name.
+    pub async fn adopt(&self, from: &str, to: &str) -> Result<String> {
+        check_path(from)?;
+        check_path(to)?;
+        let _guard = self.lock.lock().await;
+        if from.contains('/') || to.contains('/') || from == to {
+            return Err(LibError::BadName);
+        }
+        self.thawed(to).await?;
+        let mut name = format!("Files from {from}");
+        let mut n = 1;
+        while self.root.stat(&disk(&format!("{to}/{name}"))).is_ok() {
+            n += 1;
+            name = format!("Files from {from} ({n})");
+        }
+        let target = format!("{to}/{name}");
+        if self.get(from).await.is_ok() {
+            self.root.rename_new(&disk(from), &disk(&target))?;
+            self.move_rows(from, &target).await?;
+            record(&self.db, &self.get(&target).await?, "moved", "").await;
+        }
+        let mut tx = self.db.begin().await?;
+        for sql in [
+            "UPDATE nodes SET path = $2 || substr(path, length($1) + 1), parent = $2 || substr(parent, length($1) + 1)
+             WHERE starts_with(path, $1 || '/') AND trash_id IS NOT NULL",
+            "UPDATE trash SET path = $2 || substr(path, length($1) + 1) WHERE starts_with(path, $1 || '/')",
+        ] {
+            sqlx::query(sql).bind(from).bind(&target).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(name)
+    }
+
     pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
         check_path(from)?;
         check_path(to)?;

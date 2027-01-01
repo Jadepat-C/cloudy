@@ -6,11 +6,13 @@
 //!
 //! Who a sign-in is:
 //! 1. the account already connected to this provider account (issuer + subject), else
-//! 2. with an invite or open sign-up, a new account with no password, else
-//! 3. nobody. People connect a provider from their Account page while signed in.
+//! 2. the account with the same email address, when both the provider and Cloudy know it to be the person's (`by_email`),
+//!    else
+//! 3. with an invite or open sign-up, a new account with no password, else
+//! 4. nobody. People can also connect a provider from their Profile while signed in.
 //!
-//! Accounts are never matched by email address: Cloudy does not check the addresses people type in, so anyone could
-//! enter someone else's and receive that person's sign-in.
+//! An address somebody only typed in is never trusted: anyone could enter someone else's and receive that person's
+//! sign-in.
 
 use std::{
     collections::HashMap,
@@ -521,9 +523,33 @@ async fn finish(app: &App, cookie: Option<String>, q: Callback) -> AppResult<Opt
             auth::user_by_id(app, id).await?.ok_or_else(|| bad("account_disabled"))?;
             id
         }
-        None => create(app, &p, &c, flow.invite).await?,
+        None => match by_email(app, &d, &c).await? {
+            Some(id) => {
+                connect(app, id, &p, &c).await?;
+                let name = auth::user_by_id(app, id).await?.map(|u| u.username).unwrap_or_default();
+                crate::audit::write(&app.db, &name, "sso_linked", &name, &format!("{}, same email address", p.label)).await;
+                id
+            }
+            None => create(app, &p, &c, flow.invite).await?,
+        },
     };
     Ok(Some(auth::start_session(app, id, "single sign-on").await?))
+}
+
+/// The account this provider sign-in may be joined to on the strength of its address: both sides must vouch for it.
+/// Not for accounts with two-factor codes (this way in would go around them), not from a provider shared by many
+/// organisations (any of them could claim any address), and not where another of its accounts is connected already.
+async fn by_email(app: &App, d: &Discovery, c: &Claims) -> AppResult<Option<Uuid>> {
+    let Some(email) = c.email.as_deref().filter(|_| c.email_verified && !d.multi_tenant()) else { return Ok(None) };
+    let row: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM users u WHERE email_verified AND lower(email) = lower($1) AND NOT disabled AND totp_secret IS NULL
+         AND NOT EXISTS (SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.issuer = $2)",
+    )
+    .bind(email)
+    .bind(&c.issuer)
+    .fetch_optional(&app.db)
+    .await?;
+    Ok(row.map(|r| r.0))
 }
 
 async fn connect(app: &App, user: Uuid, p: &Provider, c: &Claims) -> AppResult<()> {

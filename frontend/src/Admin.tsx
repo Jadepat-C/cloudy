@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { FolderTree, History, KeyRound, Mail, Pencil, Plus, Search, ShieldCheck, ShieldOff, UserCheck, UserPlus, UserRound, UserX, Users, UsersRound, Webhook } from 'lucide-react'
+import { Copy, Dices, FolderTree, History, KeyRound, LogOut, Mail, Trash2, Pencil, Plus, Search, ShieldCheck, ShieldOff, UserCheck, UserPlus, UserRound, UserX, Users, UsersRound, Webhook } from 'lucide-react'
 import { AuditLog } from './AuditLog'
 import { api, errorText, fail, size, when, type Me } from './api'
 import { Avatar, shownName } from './Avatar'
@@ -42,7 +42,7 @@ export function Admin({ me, section }: { me: Me; section: string }) {
   )
 }
 
-type User = { username: string; display_name: string; color: string; avatar: string | null; email: string | null; is_admin: boolean; disabled: boolean; totp: boolean; passkeys: number; created: number }
+type User = { username: string; display_name: string; color: string; avatar: string | null; email: string | null; email_verified: boolean; is_admin: boolean; disabled: boolean; totp: boolean; passkeys: number; created: number }
 
 const badge = 'ml-1.5 inline-flex items-center rounded px-1.5 py-px align-middle text-[10px] font-medium'
 
@@ -52,6 +52,8 @@ function UsersTab({ me }: { me: Me }) {
   const [status, setStatus] = useState('')
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<User | null>(null)
+  const [resetting, setResetting] = useState<User | null>(null)
+  const [deleting, setDeleting] = useState<User | null>(null)
   const [invite, setInvite] = useState('')
   const load = useCallback(() => void api<User[]>('/users').then(setUsers, fail), [])
   useEffect(load, [load])
@@ -67,13 +69,23 @@ function UsersTab({ me }: { me: Me }) {
   }
   const actions = (u: User) => [
     { label: 'Edit', icon: Pencil, onSelect: () => setEditing(u) },
-    {
-      label: 'Set password',
-      icon: KeyRound,
+    { label: 'Set password', icon: KeyRound, onSelect: () => setResetting(u) },
+    !!u.email && u.email_verified && !u.disabled && {
+      label: 'Email a password link',
+      icon: Mail,
       onSelect: async () => {
-        const p = await ask(`New password for ${u.username}`, { label: 'New password', action: 'Set password', secret: true, body: 'Their passkeys and single sign-on connections are removed too.' })
-        if (p) void change(u, { password: p }, 'Password set.')
+        try {
+          await api(`/admin/users/${encodeURIComponent(u.username)}/send-link`, {})
+          tell(`Sent to ${u.email}.`)
+        } catch (e) {
+          tell(errorText(e), { bad: true })
+        }
       },
+    },
+    {
+      label: 'Sign out everywhere',
+      icon: LogOut,
+      onSelect: async () => (await confirmAsk(`Sign ${u.username} out everywhere?`, { body: 'Browsers are signed out, and passwords made for devices stop working.', action: 'Sign out' })) && void change(u, { sign_out: true }, 'Signed out everywhere.'),
     },
     !!u.totp && {
       label: 'Reset two-factor',
@@ -88,6 +100,7 @@ function UsersTab({ me }: { me: Me }) {
           danger: true,
           onSelect: async () => (await confirmAsk(`Deactivate ${u.username}?`, { body: 'They are signed out and can’t sign in until you activate them again. Their files stay.', action: 'Deactivate', danger: true })) && void change(u, { disabled: true }, 'Deactivated.'),
         },
+    { label: 'Delete user', icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
   ]
 
   const find = q.trim().toLowerCase().replace(/^@/, '')
@@ -161,6 +174,7 @@ function UsersTab({ me }: { me: Me }) {
                       <div className="truncate text-xs text-muted">
                         @{u.username}
                         {u.email && ` · ${u.email}`}
+                        {u.email && !u.email_verified && ' (not confirmed)'}
                       </div>
                     </div>
                   </div>
@@ -184,6 +198,34 @@ function UsersTab({ me }: { me: Me }) {
       </div>
       {creating && <NewUser onClose={() => setCreating(false)} done={load} />}
       {editing && <EditUser user={editing} onClose={() => setEditing(null)} done={load} />}
+      {resetting && <SetPassword user={resetting} onClose={() => setResetting(null)} done={load} />}
+      {deleting && <DeleteUser user={deleting} others={(users ?? []).filter((u) => u.username !== deleting.username && !u.disabled)} me={me.username} onClose={() => setDeleting(null)} done={load} />}
+    </>
+  )
+}
+
+// no look-alikes: it may be read out or copied by hand
+const generate = () => [...crypto.getRandomValues(new Uint32Array(16))].map((n) => 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n % 55]).join('')
+
+/** A password an admin types for someone: visible, with a way to make a good one. */
+function TheirPassword({ value, onChange, must, setMust }: { value: string; onChange: (v: string) => void; must: boolean; setMust: (v: boolean) => void }) {
+  return (
+    <>
+      <div className="space-y-1 text-sm">
+        <span className="font-medium">Password</span>
+        <div className="flex gap-2">
+          <input className="field min-w-0 flex-1" aria-label="Password" autoComplete="off" spellCheck={false} autoCapitalize="none" minLength={8} value={value} onChange={(e) => onChange(e.target.value)} required />
+          <button type="button" className="btn shrink-0" onClick={() => onChange(generate())}>
+            <Dices size={15} aria-hidden /> Generate
+          </button>
+          <button type="button" className="btn-icon shrink-0" aria-label="Copy password" title="Copy" disabled={!value} onClick={() => navigator.clipboard?.writeText(value).then(() => tell('Copied.'))}>
+            <Copy size={15} />
+          </button>
+        </div>
+      </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={must} onChange={(e) => setMust(e.target.checked)} /> They must choose their own at the next sign-in
+      </label>
     </>
   )
 }
@@ -191,14 +233,17 @@ function UsersTab({ me }: { me: Me }) {
 function NewUser({ onClose, done }: { onClose: () => void; done: () => void }) {
   const [username, setUsername] = useState('')
   const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [link, setLink] = useState(false)
+  const [must, setMust] = useState(true)
   const { message, run } = useAction()
   const submit = (e: FormEvent) => {
     e.preventDefault()
     run(async () => {
-      await api('/admin/users', { username, password, display_name: name })
+      await api('/admin/users', { username, display_name: name, email, send_link: link, password: link ? '' : password, must_change: must })
       done()
-      tell('Account created.')
+      tell(link ? `Account created and a link sent to ${email}.` : 'Account created.')
       onClose()
       return ''
     })
@@ -215,11 +260,88 @@ function NewUser({ onClose, done }: { onClose: () => void; done: () => void }) {
           <input className="field" maxLength={64} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         <label className="block space-y-1 text-sm">
-          <span className="font-medium">Password</span>
-          <input className="field" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <span className="font-medium">Email</span>
+          <input className="field" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} required={link} />
+          <span className="block text-xs text-muted">For signing in with their address or with Google.</span>
         </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={link} onChange={(e) => setLink(e.target.checked)} /> Email them a link to choose their password
+        </label>
+        {!link && <TheirPassword value={password} onChange={setPassword} must={must} setMust={setMust} />}
         {message && <p className="text-sm text-danger">{message}</p>}
         <button className="btn-primary">Create account</button>
+      </form>
+    </Dialog>
+  )
+}
+
+function SetPassword({ user, onClose, done }: { user: User; onClose: () => void; done: () => void }) {
+  const [password, setPassword] = useState('')
+  const [must, setMust] = useState(true)
+  const { message, run } = useAction()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    run(async () => {
+      await api(`/admin/users/${encodeURIComponent(user.username)}`, { password, must_change: must })
+      done()
+      tell('Password set.')
+      onClose()
+      return ''
+    })
+  }
+  return (
+    <Dialog title={`Set a password for ${user.username}`} onClose={onClose}>
+      <form className="space-y-3" onSubmit={submit}>
+        <p className="text-sm text-muted">They are signed out everywhere, and their passkeys and single sign-on connections are removed.</p>
+        <TheirPassword value={password} onChange={setPassword} must={must} setMust={setMust} />
+        {message && <p className="text-sm text-danger">{message}</p>}
+        <button className="btn-primary">Set password</button>
+      </form>
+    </Dialog>
+  )
+}
+
+function DeleteUser({ user, others, me, onClose, done }: { user: User; others: User[]; me: string; onClose: () => void; done: () => void }) {
+  const [heir, setHeir] = useState(me)
+  const [typed, setTyped] = useState('')
+  const [busy, setBusy] = useState(false)
+  const { message, run } = useAction()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    run(async () => {
+      const r = await api<{ folder: string }>(`/admin/users/${encodeURIComponent(user.username)}/delete`, { give_to: heir })
+      done()
+      tell(`Deleted. Their files are in ${heir}’s “${r.folder}” folder.`)
+      onClose()
+      return ''
+    }).finally(() => setBusy(false))
+  }
+  return (
+    <Dialog title={`Delete ${user.username}?`} onClose={onClose}>
+      <form className="space-y-3" onSubmit={submit}>
+        <p className="text-sm text-muted">The account goes for good. No files are erased: everything they had, including their trash, moves into another person’s files. Their public links stop working. Their Private folder stays encrypted, so nobody else can open it.</p>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium">Give their files to</span>
+          <select className="field" value={heir} onChange={(e) => setHeir(e.target.value)}>
+            {others.map((u) => (
+              <option key={u.username} value={u.username}>
+                {shownName(u)}
+                {u.username === me ? ' (you)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block space-y-1 text-sm">
+          <span>
+            Type <b>{user.username}</b> to confirm
+          </span>
+          <input className="field" autoComplete="off" autoCapitalize="none" value={typed} onChange={(e) => setTyped(e.target.value)} />
+        </label>
+        {message && <p className="text-sm text-danger">{message}</p>}
+        <button className="btn-primary !bg-danger !text-[light-dark(white,black)]" disabled={busy || typed !== user.username}>
+          Delete user
+        </button>
       </form>
     </Dialog>
   )
@@ -228,11 +350,12 @@ function NewUser({ onClose, done }: { onClose: () => void; done: () => void }) {
 function EditUser({ user, onClose, done }: { user: User; onClose: () => void; done: () => void }) {
   const [name, setName] = useState(user.display_name)
   const [admin, setAdmin] = useState(user.is_admin)
+  const [email, setEmail] = useState(user.email ?? '')
   const { message, run } = useAction()
   const submit = (e: FormEvent) => {
     e.preventDefault()
     run(async () => {
-      await api(`/admin/users/${encodeURIComponent(user.username)}`, { display_name: name, is_admin: admin })
+      await api(`/admin/users/${encodeURIComponent(user.username)}`, { display_name: name, is_admin: admin, email })
       done()
       tell('Saved.')
       onClose()
@@ -245,6 +368,11 @@ function EditUser({ user, onClose, done }: { user: User; onClose: () => void; do
         <label className="block space-y-1 text-sm">
           <span className="font-medium">Display name</span>
           <input className="field" data-autofocus maxLength={64} value={name} placeholder={user.username} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium">Email</span>
+          <input className="field" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <span className="block text-xs text-muted">Saving confirms the address is theirs: they can sign in with it.</span>
         </label>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} /> Admin: manages users, sign-in and team folders

@@ -52,18 +52,24 @@ impl FromRequestParts<App> for Auth {
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
         let jar = CookieJar::from_headers(&parts.headers);
         let token = jar.get(COOKIE).ok_or_else(|| unauthorized("unauthorized"))?.value().to_string();
-        sqlx::query_as(
+        let u: User = sqlx::query_as(
             "SELECT u.id, u.username, u.is_admin, u.totp_secret IS NOT NULL AS totp_on
              FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND NOT u.disabled",
         )
         .bind(token_hash(&token))
         .fetch_optional(&app.db)
         .await?
-        .map(|u: User| {
-            crate::activity::set_actor(Some(u.id), &u.username);
-            Auth(u)
-        })
-        .ok_or_else(|| unauthorized("unauthorized"))
+        .ok_or_else(|| unauthorized("unauthorized"))?;
+        crate::activity::set_actor(Some(u.id), &u.username);
+        // with a password someone else chose, there is nothing to do but choose another
+        let path = parts.uri.path();
+        if !path.ends_with("/me") && !path.ends_with("/me/password") {
+            let (must,): (bool,) = sqlx::query_as("SELECT must_change_password FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
+            if must {
+                return Err(crate::error::AppError::Code(axum::http::StatusCode::FORBIDDEN, "password_change_required"));
+            }
+        }
+        Ok(Auth(u))
     }
 }
 
@@ -121,7 +127,7 @@ pub(crate) async fn name_taken(app: &App, username: &str) -> AppResult<bool> {
     Ok(account || app.lib.root.stat(&format!("{}/{username}", crate::storage::FILES)).is_ok())
 }
 
-fn check_password(password: &str) -> AppResult<()> {
+pub(crate) fn check_password(password: &str) -> AppResult<()> {
     if password.chars().count() < 8 || password.len() > 200 {
         return Err(bad("password_length"));
     }
@@ -186,7 +192,8 @@ pub(crate) async fn no_users(app: &App) -> AppResult<bool> {
 pub async fn setup_status(State(app): State<App>) -> AppResult<Json<Value>> {
     let s = signin::switches(&app.db).await?;
     Ok(Json(json!({ "needed": no_users(&app).await?, "signup": s.open_signup, "password": s.password, "passkeys": s.passkeys,
-                    "invites": s.invites, "providers": sso::buttons(&app.db).await? })))
+                    "invites": s.invites, "providers": sso::buttons(&app.db).await?,
+                    "reset": s.password && crate::mail::mailer(&app).await?.is_some() })))
 }
 
 #[derive(Deserialize)]
@@ -270,7 +277,17 @@ pub async fn login(
     Json(r): Json<LoginReq>,
 ) -> AppResult<Response> {
     let ip = throttle::ip_key("login", throttle::client_ip(peer, &headers, app.cfg.trust_proxy));
-    let account = throttle::account_key("login", &r.username);
+    // username or a confirmed address; both count against the one account
+    let typed = r.username.trim();
+    let name: Option<(String,)> = sqlx::query_as(
+        "SELECT username FROM users WHERE lower(username) = lower($1) OR (email_verified AND lower(email) = lower($1))
+         ORDER BY lower(username) = lower($1) DESC LIMIT 1",
+    )
+    .bind(typed)
+    .fetch_optional(&app.db)
+    .await?;
+    let login = name.map_or_else(|| typed.to_string(), |n| n.0);
+    let account = throttle::account_key("login", &login);
     app.limiter.check(&ip, throttle::LOGIN_IP)?;
     app.limiter.check(&account, throttle::LOGIN_ACCOUNT)?;
     let fail = |code| {
@@ -284,7 +301,7 @@ pub async fn login(
     let row: Option<(Uuid, String, Option<String>, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT id, username, password_hash, totp_secret, totp_last_step FROM users WHERE lower(username) = lower($1) AND NOT disabled",
     )
-    .bind(r.username.trim())
+    .bind(&login)
     .fetch_optional(&app.db)
     .await?;
     // an unknown name costs the same time as a wrong password
@@ -342,15 +359,16 @@ pub async fn logout(State(app): State<App>, headers: HeaderMap) -> AppResult<Res
 }
 
 pub async fn me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
-    type Row = (Option<String>, bool, bool, String, String, String, Option<Uuid>);
-    let (email, notify, has_password, display_name, color, theme, avatar): Row = sqlx::query_as(
-        "SELECT email, notify_email, password_hash IS NOT NULL, display_name, color, theme, avatar_id FROM users WHERE id = $1",
+    type Row = (Option<String>, bool, bool, String, String, String, Option<Uuid>, bool, bool);
+    let (email, notify, has_password, display_name, color, theme, avatar, email_verified, must_change): Row = sqlx::query_as(
+        "SELECT email, notify_email, password_hash IS NOT NULL, display_name, color, theme, avatar_id, email_verified, must_change_password
+         FROM users WHERE id = $1",
     )
     .bind(u.id)
     .fetch_one(&app.db)
     .await?;
     let s = signin::switches(&app.db).await?;
-    Ok(Json(json!({ "display_name": display_name, "color": color, "theme": theme, "avatar": avatar,
+    Ok(Json(json!({ "email_verified": email_verified, "must_change": must_change, "display_name": display_name, "color": color, "theme": theme, "avatar": avatar,
                     "username": u.username, "is_admin": u.is_admin, "totp": u.totp_on, "email": email, "notify_email": notify,
                     "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": crate::mail::mailer(&app).await?.is_some(),
                     "has_password": has_password, "password_login": s.password, "passkey_login": s.passkeys, "totp_allowed": s.totp })))
@@ -386,9 +404,13 @@ pub struct PasswordReq {
 /// Also signs out every other device.
 pub async fn change_password(State(app): State<App>, Auth(u): Auth, headers: HeaderMap, Json(r): Json<PasswordReq>) -> AppResult<Json<Value>> {
     check_password(&r.new)?;
-    confirm(&app, &u, &headers, r.current).await?;
+    // signed in with a password an admin chose: choosing one's own is the only step left
+    let (must,): (bool,) = sqlx::query_as("SELECT must_change_password FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
+    if !must {
+        confirm(&app, &u, &headers, r.current).await?;
+    }
     let hash = hash_password(r.new).await?;
-    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(u.id).bind(hash).execute(&app.db).await?;
+    sqlx::query("UPDATE users SET password_hash = $2, must_change_password = false WHERE id = $1").bind(u.id).bind(hash).execute(&app.db).await?;
     let keep = CookieJar::from_headers(&headers).get(COOKIE).map(|c| token_hash(c.value())).unwrap_or_default();
     sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2").bind(u.id).bind(keep).execute(&app.db).await?;
     crate::audit::log(&app.db, "password_changed", &u.username, "").await;
@@ -513,11 +535,12 @@ pub async fn list_users(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
         color: String,
         avatar: Option<Uuid>,
         email: Option<String>,
+        email_verified: bool,
         created: i64,
         passkeys: i64,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT username, is_admin, disabled, totp_secret IS NOT NULL AS totp, display_name, color, avatar_id AS avatar, email,
+        "SELECT username, is_admin, disabled, totp_secret IS NOT NULL AS totp, display_name, color, avatar_id AS avatar, email, email_verified,
                 (extract(epoch FROM created_at) * 1000)::bigint AS created, (SELECT count(*) FROM passkeys p WHERE p.user_id = users.id) AS passkeys
          FROM users ORDER BY username",
     )
@@ -529,7 +552,7 @@ pub async fn list_users(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
         .map(|r| {
             if u.is_admin {
                 json!({ "username": r.username, "is_admin": r.is_admin, "disabled": r.disabled, "totp": r.totp, "display_name": r.display_name,
-                        "color": r.color, "avatar": r.avatar, "email": r.email, "created": r.created, "passkeys": r.passkeys })
+                        "color": r.color, "avatar": r.avatar, "email": r.email, "email_verified": r.email_verified, "created": r.created, "passkeys": r.passkeys })
             } else {
                 json!({ "username": r.username })
             }
@@ -540,7 +563,15 @@ pub async fn list_users(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
 #[derive(Deserialize)]
 pub struct NewUserReq {
     username: String,
+    #[serde(default)]
     password: String,
+    #[serde(default)]
+    email: String,
+    /// email them a link to choose the password, instead of setting one
+    #[serde(default)]
+    send_link: bool,
+    #[serde(default)]
+    must_change: bool,
     #[serde(default)]
     display_name: String,
 }
@@ -549,8 +580,34 @@ pub async fn add_user(State(app): State<App>, Auth(u): Auth, Json(r): Json<NewUs
     admin(&u)?;
     let username = r.username.trim().to_lowercase();
     let name = crate::profile::display_name(&r.display_name)?;
-    create_user(&app, &username, Some(r.password), false).await?;
-    sqlx::query("UPDATE users SET display_name = $2 WHERE username = $1").bind(&username).bind(name).execute(&app.db).await?;
+    // everything is checked before the account is made
+    let email = crate::accounts::address(&r.email)?;
+    if !email.is_empty() {
+        let (taken,): (bool,) =
+            sqlx::query_as("SELECT EXISTS (SELECT 1 FROM users WHERE email_verified AND lower(email) = lower($1))").bind(email).fetch_one(&app.db).await?;
+        if taken {
+            return Err(conflict("email_taken"));
+        }
+    }
+    let password = if r.send_link {
+        if email.is_empty() {
+            return Err(bad("bad_email"));
+        }
+        if crate::mail::mailer(&app).await?.is_none() {
+            return Err(bad("no_mail"));
+        }
+        None
+    } else {
+        Some(r.password)
+    };
+    let must = r.must_change && password.is_some();
+    let id = create_user(&app, &username, password, false).await?;
+    sqlx::query("UPDATE users SET display_name = $2, must_change_password = $3 WHERE id = $1").bind(id).bind(name).bind(must).execute(&app.db).await?;
+    // an admin typed it: known to be theirs
+    crate::accounts::set_address(&app, id, email, true).await?;
+    if r.send_link {
+        crate::accounts::send_link(&app, id, "reset", 7 * 24).await?;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -560,8 +617,13 @@ pub struct EditUserReq {
     disabled: Option<bool>,
     is_admin: Option<bool>,
     display_name: Option<String>,
+    email: Option<String>,
     #[serde(default)]
     reset_2fa: bool,
+    #[serde(default)]
+    sign_out: bool,
+    #[serde(default)]
+    must_change: bool,
 }
 
 /// An admin helping someone else: name, role, new password, 2FA off, account off. Anything about getting in ends
@@ -573,18 +635,25 @@ pub async fn edit_user(State(app): State<App>, Auth(u): Auth, Path(name): Path<S
         return Err(bad("not_yourself"));
     }
     let shown = r.display_name.as_deref().map(crate::profile::display_name).transpose()?;
-    let sign_out = r.password.is_some() || r.reset_2fa || r.disabled == Some(true);
+    let sign_out = r.sign_out || r.password.is_some() || r.reset_2fa || r.disabled == Some(true);
+    let email = r.email.as_deref().map(crate::accounts::address).transpose()?;
     let changed = [
         shown.map(|_| "name"),
+        email.map(|_| "email"),
+        r.sign_out.then_some("signed out everywhere"),
         r.is_admin.map(|a| if a { "made admin" } else { "no longer admin" }),
         r.password.is_some().then_some("new password"),
         r.reset_2fa.then_some("2FA turned off"),
         r.disabled.map(|d| if d { "deactivated" } else { "activated" }),
     ];
+    if let Some(email) = email {
+        crate::accounts::set_address(&app, id, email, true).await?;
+    }
     if let Some(password) = r.password {
         check_password(&password)?;
         let hash = hash_password(password).await?;
-        sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1").bind(id).bind(hash).execute(&app.db).await?;
+        sqlx::query("UPDATE users SET password_hash = $2, must_change_password = $3 WHERE id = $1").bind(id).bind(hash).bind(r.must_change).execute(&app.db).await?;
+        sqlx::query("DELETE FROM email_tokens WHERE user_id = $1").bind(id).execute(&app.db).await?;
         // recovering an account: whatever someone else may have added to it goes too
         sqlx::query("DELETE FROM passkeys WHERE user_id = $1").bind(id).execute(&app.db).await?;
         sqlx::query("DELETE FROM identities WHERE user_id = $1").bind(id).execute(&app.db).await?;

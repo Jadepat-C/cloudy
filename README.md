@@ -6,7 +6,8 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 
 ## Works now
 - Accounts (by the admin, by invite or open sign-up), two-factor sign-in with recovery codes
-- [Passkeys and single sign-on](docs/SIGN-IN.md), each way of signing in switchable
+- Sign in with a username or email address, reset a forgotten password by email
+- [Passkeys and single sign-on](docs/SIGN-IN.md) (e.g. Google), each way of signing in switchable
 - Upload of files and folders (resumable), download (folders as zip), rename, move, versions, trash
 - Files added or edited directly on the server are picked up
 - Sharing with people and groups, your own sharing roles, team folders, public links (view, download, upload or edit; password, expiry, a name), size limits. Moving someone else's file

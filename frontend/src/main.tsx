@@ -9,7 +9,7 @@ import { api, codeText, fail, features, hashFor, type Me, type Shared, type Sign
 import { ignoreStrayFiles, MOVED, useDrop, useDropItems } from './dnd'
 import { Editor } from './Editor'
 import { Inbox, type Notifications } from './Inbox'
-import { SignIn } from './Auth'
+import { ChoosePassword, ConfirmEmail, ResetPassword, SignIn } from './Auth'
 import { Files, remove } from './Files'
 import { FolderTree } from './FolderTree'
 import { MenuEntry, useMenuOrder } from './menu'
@@ -82,7 +82,7 @@ function Fold({ shown, what, onClick }: { shown: boolean; what: string; onClick:
 function App() {
   const [me, setMe] = useState<Me | null>(null)
   const [state, setState] = useState<'loading' | 'setup' | 'out' | 'in'>('loading')
-  const [options, setOptions] = useState<SignInOptions>({ needed: false, signup: false, password: true, passkeys: false, invites: true, providers: [] })
+  const [options, setOptions] = useState<SignInOptions>({ needed: false, signup: false, password: true, passkeys: false, invites: true, reset: false, providers: [] })
   const { page, rest } = useHash()
 
   const refresh = useCallback(async () => {
@@ -139,8 +139,12 @@ function App() {
   const [tagList, toggleTags] = useShown('tag-list')
 
   if (page === 'link') return <Public token={rest[0] ?? ''} />
+  // from an email: they work signed in or not
+  if (page === 'reset') return <ResetPassword token={rest[0] ?? ''} />
+  if (page === 'confirm') return <ConfirmEmail key={rest[0]} token={rest[0] ?? ''} />
   if (state === 'loading') return null
   if (state !== 'in' || !me) return <SignIn setup={state === 'setup'} options={options} invite={page === 'invite' ? (rest[0] ?? '') : ''} failed={page === 'sso' ? codeText(rest[0] ?? '') : ''} onDone={refresh} />
+  if (me.must_change) return <ChoosePassword onDone={refresh} onSignOut={() => void api('/logout', {}).then(refresh)} />
 
   // the page these were on before Profile and Admin
   if (page === 'account') location.hash = ['people', 'server', 'log'].includes(rest[0] ?? '') ? '#/admin' : `#/profile/${rest[0] === 'apps' ? 'devices' : (rest[0] ?? '')}`

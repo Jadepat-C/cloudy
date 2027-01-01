@@ -25,7 +25,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::{activity, auth, dav, error::AppResult, files, index, inbox, mail, gdrive, notes, office, private, profile, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
+use crate::{accounts, activity, auth, dav, error::AppResult, files, index, inbox, mail, gdrive, notes, office, private, profile, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Config {
@@ -435,6 +435,12 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/me/2fa/enable", post(auth::totp_enable))
         .route("/me/2fa/disable", post(auth::totp_disable))
         .route("/users", get(auth::list_users))
+        .route("/auth/forgot", post(accounts::forgot))
+        .route("/auth/reset", post(accounts::reset))
+        .route("/auth/confirm-email", post(accounts::confirm_email))
+        .route("/me/email/confirm", post(accounts::resend_confirm))
+        .route("/admin/users/{name}/send-link", post(accounts::send_password_link))
+        .route("/admin/users/{name}/delete", post(accounts::delete_user))
         .route("/admin/email", get(mail::get_settings).post(mail::save_settings))
         .route("/admin/email/test", post(mail::test))
         .route("/me/profile", post(profile::save))

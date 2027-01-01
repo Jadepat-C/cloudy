@@ -269,9 +269,9 @@ function Email({ me, refresh }: { me: Me; refresh: () => void }) {
   const submit = (e: FormEvent) => {
     e.preventDefault()
     run(async () => {
-      await api('/me/email', { email, notify })
+      const r = await api<{ confirm_sent: boolean }>('/me/email', { email, notify })
       refresh()
-      return 'Saved.'
+      return r.confirm_sent ? 'Saved. Open the link we emailed you to confirm the address.' : 'Saved.'
     })
   }
   return (
@@ -284,6 +284,17 @@ function Email({ me, refresh }: { me: Me; refresh: () => void }) {
         <button className="btn self-start">Save email</button>
       </form>
       {!me.mail && <p className="text-sm text-muted">Sending email isn't set up on this server yet.</p>}
+      {me.email && !me.email_verified && (
+        <p className="text-sm text-muted">
+          This address isn’t confirmed, so you can’t sign in with it.{' '}
+          {me.mail && (
+            <button type="button" className="cursor-pointer underline" onClick={() => run(async () => (await api('/me/email/confirm', {}), 'Sent. Open the link in the email.'))}>
+              Send the confirmation link
+            </button>
+          )}
+        </p>
+      )}
+      {me.email && me.email_verified && <p className="text-sm text-muted">Confirmed: you can sign in with this address.</p>}
       {message && <p className="text-sm">{message}</p>}
     </Card>
   )
