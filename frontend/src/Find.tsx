@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { SearchX, Share2 } from 'lucide-react'
 import { api, day, errorText, hashFor, opensInEditor, size, type Found } from './api'
 import { FileMark } from './FileMark'
+import { glimpse } from './Glimpse'
 import { Empty, Page } from './ui'
 import { Viewer, type Seen } from './Viewer'
 import { Sharing } from './Sharing'
@@ -34,7 +35,7 @@ export function Search({ text }: { text: string }) {
       )}
       <ul>
         {found?.map((f) => (
-          <li key={f.id} className="flex items-center gap-3 border-b border-line px-3 py-2">
+          <li key={f.id} className="flex items-center gap-3 border-b border-line px-3 py-2" {...glimpse(f)}>
             <FileMark name={f.name} folder={f.is_dir} thumb={f.thumb ? f : null} />
             <div className="min-w-0 flex-1">
               {f.is_dir ? (

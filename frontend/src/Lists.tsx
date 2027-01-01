@@ -5,6 +5,7 @@ import { MOVED } from './dnd'
 import { TAGGED } from './tags'
 import { useUploaded } from './uploads'
 import { FileMark } from './FileMark'
+import { glimpse } from './Glimpse'
 import { Empty, Menu, Page, type MenuItem } from './ui'
 import { Viewer, type Seen } from './Viewer'
 import { Sharing } from './Sharing'
@@ -51,7 +52,7 @@ export function Items({ title, url, empty, tag }: { title: string; url: string; 
       )}
       <ul>
         {items?.map((n) => (
-          <li key={n.id} data-context className="flex items-center gap-3 border-b border-line px-4 py-2 hover:bg-paper-2">
+          <li key={n.id} data-context className="flex items-center gap-3 border-b border-line px-4 py-2 hover:bg-paper-2" {...glimpse({ ...n, download: n.perms.includes('download'), thumb: n.thumb ?? ['image', 'raw', 'video', 'pdf'].includes(fileKind(n.name) ?? '') })}>
             <Menu label={`Actions for ${n.name}`} className="hidden" items={actions(n)} />
             <FileMark name={n.name} folder={n.is_dir} />
             {n.is_dir ? (

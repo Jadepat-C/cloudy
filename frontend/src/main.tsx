@@ -3,6 +3,7 @@ import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useState 
 import { createRoot } from 'react-dom/client'
 import { Admin } from './Admin'
 import { Profile } from './Profile'
+import { GlimpseLayer } from './Glimpse'
 import { Avatar, shownName } from './Avatar'
 import { api, codeText, fail, features, hashFor, type Me, type Shared, type SignInOptions, applyTheme } from './api'
 import { ignoreStrayFiles, MOVED, useDrop, useDropItems } from './dnd'
@@ -282,5 +283,6 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
     <Messages />
+        <GlimpseLayer />
   </StrictMode>,
 )

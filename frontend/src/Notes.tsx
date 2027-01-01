@@ -1,13 +1,14 @@
-import MarkdownIt from 'markdown-it'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MOVED, useDrop } from './dnd'
-import { addUploads, picked, useUploaded } from './uploads'
+import { addUploads, picked, sendBeside, useUploaded } from './uploads'
+import { beside } from './md/images'
+import { glimpse } from './Glimpse'
 import { ChevronLeft, FolderOpen, NotebookPen, Plus, Upload } from 'lucide-react'
 import { api, day, errorText, fail, hashFor, type Found } from './api'
 import { ask, Empty, tell } from './ui'
 
-// no raw HTML, and markdown-it refuses javascript: and data: links by itself
-const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true })
+// the editor is large and only Notes needs it
+const LiveEditor = lazy(() => import('./md/LiveEditor').then((m) => ({ default: m.LiveEditor })))
 
 export function Notes({ id }: { id: string }) {
   const [list, setList] = useState<Found[] | null>(null)
@@ -53,7 +54,7 @@ export function Notes({ id }: { id: string }) {
             </Empty>
           )}
           {list?.map((n) => (
-            <li key={n.id}>
+            <li key={n.id} {...(n.id === id ? {} : glimpse({ ...n, download: true }))}>
               <a href={`#/notes/${n.id}`} className={`block border-b border-line px-3 py-2 ${n.id === id ? 'bg-accent-soft font-medium' : 'hover:bg-paper-2'}`}>
                 <span className="block truncate">{n.name.replace(/\.md$/i, '')}</span>
                 <span className="text-xs text-muted">{day(n.modified)}</span>
@@ -77,7 +78,6 @@ function Note({ id, where, onSaved }: { id: string; where?: Found; onSaved: () =
   const [note, setNote] = useState<Opened | null>(null)
   const [text, setText] = useState('')
   const [status, setStatus] = useState('')
-  const [preview, setPreview] = useState(false)
   // what the server has, and the one save in flight
   const saved = useRef({ text: '', rev: '' })
   const latest = useRef('')
@@ -161,7 +161,10 @@ function Note({ id, where, onSaved }: { id: string; where?: Found; onSaved: () =
     }
   }, [save])
 
-  const html = useMemo(() => (preview || (note && !note.writable) ? markdown.render(text) : ''), [preview, note, text])
+  const root = where?.root ?? null
+  const path = where?.path
+  const resolve = useMemo(() => (path === undefined ? undefined : beside(root, path)), [root, path])
+  const upload = useMemo(() => (path === undefined ? undefined : (file: File) => sendBeside(root, path, file)), [root, path])
   return (
     <section className="sheet flex min-w-0 flex-1 flex-col">
       <div className="flex min-h-14 items-center gap-2 border-b border-line px-3">
@@ -177,20 +180,27 @@ function Note({ id, where, onSaved }: { id: string; where?: Found; onSaved: () =
             <FolderOpen size={15} /> Folder
           </a>
         )}
-        {note?.writable && (
-          <button className="btn" onClick={() => setPreview(!preview)}>
-            {preview ? 'Edit' : 'Preview'}
-          </button>
-        )}
       </div>
-      {!note ? (
+      {/* the pictures' folder comes from the list, so wait for it too */}
+      {!note || !resolve ? (
         <p className="p-4 text-muted">{status || 'Loading…'}</p>
-      ) : preview || !note.writable ? (
-        <div className="min-h-0 flex-1 overflow-auto p-5">
-          <div className="note mx-auto max-w-[68ch]" dangerouslySetInnerHTML={{ __html: html }} />
-        </div>
       ) : (
-        <textarea className="mx-auto min-h-0 w-full max-w-[72ch] flex-1 resize-none bg-transparent p-5 leading-relaxed focus-visible:outline-none" aria-label="Note text" value={text} onChange={(e) => setText(e.target.value)} autoFocus />
+        <div className="min-h-0 flex-1 overflow-auto">
+          <Suspense fallback={<p className="p-4 text-muted">Loading…</p>}>
+            <LiveEditor
+              value={text}
+              onChange={setText}
+              readOnly={!note.writable}
+              toolbar
+              autoFocus={note.writable}
+              resolve={resolve}
+              upload={upload}
+              placeholder="Write in Markdown… paste pictures, type - [ ] for a checklist"
+              className="note-editor"
+              minHeight={320}
+            />
+          </Suspense>
+        </div>
       )}
     </section>
   )

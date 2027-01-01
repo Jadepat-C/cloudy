@@ -10,18 +10,32 @@
   },
   "dependencies": {
     "@cantoo/pdf-lib": "^2.11.1",
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
     "@fontsource/anuphan": "^5.3.1",
+    "@lezer/highlight": "^1.2.5",
+    "@tailwindcss/typography": "^0.5.20",
     "@tanstack/react-virtual": "^3.15.4",
+    "clsx": "^2.1.1",
     "lucide-react": "^1.96.0",
-    "markdown-it": "^14.4.1",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "rehype-raw": "^7.0.0",
+    "rehype-sanitize": "^6.0.0",
+    "remark-gfm": "^4.0.1",
     "tus-js-client": "^4.3.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@types/markdown-it": "^14.2.0",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
@@ -29,5 +43,5 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

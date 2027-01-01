@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'r
 import { api, contentUrl, day, errorText, fail, features, fileKind, hashFor, opensInEditor, isOffice, join, query, size, when, type Listing, type Node, type Version } from './api'
 import { endDrag, fromComputer, MOVED, startDrag, useDrop } from './dnd'
 import { FileMark } from './FileMark'
+import { glimpse } from './Glimpse'
 import { FOLDERS_CHANGED } from './FolderTree'
 import { Activity } from './History'
 import { FolderPicker } from './Picker'
@@ -315,6 +316,7 @@ export function Files({ root, dir, title }: { root: string | null; dir: string; 
                 root={root}
                 node={n}
                 target={movable && n.is_dir}
+                {...(isPrivate(n) ? {} : glimpse({ ...n, root, download: can('download') }))}
                 className={`absolute inset-x-0 flex items-center gap-3 border-b border-line/60 px-3 ${chosen.has(n.id) ? 'bg-accent-soft' : 'hover:bg-paper-2'}`}
                 style={{ top: v.start, height: v.size }}
                 draggable={movable}

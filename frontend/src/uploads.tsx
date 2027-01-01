@@ -107,6 +107,27 @@ export function addUploads(files: Picked[], root: string | null, dir: string) {
   }
 }
 
+/** Sends one picture or file into an `attachments` folder beside `file`, and answers with the path to write in it. */
+export function sendBeside(root: string | null, file: string, data: File) {
+  const dot = data.name.lastIndexOf('.')
+  const stem = (dot > 0 ? data.name.slice(0, dot) : data.name).replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '-').slice(0, 60)
+  const ending = dot > 0 ? data.name.slice(dot).replace(/[^A-Za-z0-9.]/g, '') : ''
+  // its own name every time: an upload to a name that is taken would replace that file
+  const name = `${stem || 'file'}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}${ending}`
+  const folder = file.split('/').slice(0, -1).join('/')
+  return new Promise<string>((done, fail) => {
+    new tus.Upload(data, {
+      endpoint: '/api/uploads',
+      metadata: { path: `${folder ? `${folder}/` : ''}attachments/${name}`, modified: String(Date.now()), ...(root ? { root } : {}) },
+      chunkSize: 16 * 1024 * 1024,
+      retryDelays: [0, 1000, 3000],
+      storeFingerprintForResuming: false,
+      onSuccess: () => done(`attachments/${encodeURIComponent(name)}`),
+      onError: () => fail(new Error('The file could not be uploaded.')),
+    }).start()
+  })
+}
+
 function cancel(item: Item) {
   // one still waiting for a slot starts later and is aborted straight away
   item.upload.options.onProgress = null

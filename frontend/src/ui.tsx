@@ -4,7 +4,7 @@ import { EllipsisVertical, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react'
 import { errorText } from './api'
 
-export function Dialog({ title, onClose, children, side }: { title: string; onClose: () => void; children: ReactNode; side?: boolean }) {
+export function Dialog({ title, onClose, children, side, wide, guard }: { title: string; onClose: () => void; children: ReactNode; side?: boolean; wide?: boolean; guard?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null)
   const heading = useId()
   useEffect(() => {
@@ -18,7 +18,10 @@ export function Dialog({ title, onClose, children, side }: { title: string; onCl
     return () => void setTimeout(changed)
   }, [])
   return (
-    <dialog ref={ref} aria-labelledby={heading} onClose={onClose} onClick={(e) => e.target === ref.current && ref.current.close()} className={`${side ? 'drawer' : 'modal rounded-xl'} border border-line p-0 shadow-xl`}>
+    <dialog ref={ref} aria-labelledby={heading} onClose={onClose}
+      // `guard`: it stays open until the owner takes it away, so that the owner can ask first
+      onCancel={(e) => guard && e.target === ref.current && (e.preventDefault(), onClose())}
+      onClick={(e) => e.target === ref.current && (guard ? onClose() : ref.current.close())} className={`${side ? 'drawer' : 'modal rounded-xl'} ${wide ? '!w-[min(56rem,calc(100vw-2rem))] !max-w-none' : ''} border border-line p-0 shadow-xl`}>
       {/* the padding is inside, so that only a click on the backdrop reaches the dialog itself */}
       <div className="p-5">
         <div className="mb-3 flex items-start justify-between gap-3">

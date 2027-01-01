@@ -1,0 +1,256 @@
+/* The Markdown editor and its rendered view, as in Kanb. */
+.md.prose {
+  --tw-prose-body: var(--text);
+  --tw-prose-headings: var(--text);
+  --tw-prose-lead: var(--muted);
+  --tw-prose-links: light-dark(#2f5bd3, #9db6ff);
+  --tw-prose-bold: var(--text);
+  --tw-prose-counters: var(--muted);
+  --tw-prose-bullets: var(--muted);
+  --tw-prose-hr: var(--border);
+  --tw-prose-quotes: var(--muted);
+  --tw-prose-quote-borders: var(--border);
+  --tw-prose-captions: var(--muted);
+  --tw-prose-kbd: var(--text);
+  --tw-prose-code: var(--text);
+  --tw-prose-pre-code: var(--text);
+  --tw-prose-pre-bg: var(--surface-2);
+  --tw-prose-th-borders: var(--border);
+  --tw-prose-td-borders: var(--border);
+}
+/* markdown body */
+.md {
+  overflow-wrap: anywhere;
+}
+.md img {
+  border-radius: 6px;
+  max-height: 480px;
+}
+.md li:has(> input[type='checkbox']) {
+  list-style: none;
+  margin-left: -1.25em;
+}
+.md input[type='checkbox'] {
+  margin-right: 0.4em;
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+.md-compact p,
+.md-compact ul,
+.md-compact ol {
+  margin: 0.25em 0;
+}
+
+/* highlighted code: the same colours in the rendered view (highlight.js classes) and the editor (@lezer/highlight classes) */
+.md, .cm-lp-codeblock {
+  --hl-keyword: light-dark(#7c3aed, #c4b5fd);
+  --hl-string: light-dark(#15803d, #86efac);
+  --hl-number: light-dark(#b45309, #fdba74);
+  --hl-comment: light-dark(#6b7686, #94a3b8);
+  --hl-title: light-dark(#1d4ed8, #93c5fd);
+  --hl-attr: light-dark(#b91c1c, #fca5a5);
+  --hl-type: light-dark(#0f766e, #5eead4);
+  --hl-add: light-dark(#15803d, #86efac);
+  --hl-del: light-dark(#b91c1c, #fca5a5);
+}
+.md pre code .hljs-keyword, .md pre code .hljs-selector-tag, .md pre code .hljs-built_in, .md pre code .hljs-doctag,
+.cm-lp-codeblock .tok-keyword, .cm-lp-codeblock .tok-operatorKeyword, .cm-lp-codeblock .tok-modifier { color: var(--hl-keyword); }
+.md pre code .hljs-string, .md pre code .hljs-regexp, .md pre code .hljs-template-variable,
+.cm-lp-codeblock .tok-string, .cm-lp-codeblock .tok-string2 { color: var(--hl-string); }
+.md pre code .hljs-number, .md pre code .hljs-literal, .md pre code .hljs-symbol, .md pre code .hljs-bullet,
+.cm-lp-codeblock .tok-number, .cm-lp-codeblock .tok-bool, .cm-lp-codeblock .tok-atom { color: var(--hl-number); }
+.md pre code .hljs-comment, .md pre code .hljs-quote, .md pre code .hljs-meta,
+.cm-lp-codeblock .tok-comment { color: var(--hl-comment); font-style: italic; }
+.md pre code .hljs-title, .md pre code .hljs-section, .md pre code .hljs-function,
+.cm-lp-codeblock .tok-variableName.tok-definition, .cm-lp-codeblock .tok-propertyName.tok-definition { color: var(--hl-title); }
+.md pre code .hljs-attr, .md pre code .hljs-attribute, .md pre code .hljs-variable, .md pre code .hljs-name,
+.cm-lp-codeblock .tok-propertyName, .cm-lp-codeblock .tok-attributeName { color: var(--hl-attr); }
+.md pre code .hljs-type, .md pre code .hljs-class, .md pre code .hljs-params,
+.cm-lp-codeblock .tok-typeName, .cm-lp-codeblock .tok-className { color: var(--hl-type); }
+.md pre code .hljs-addition { color: var(--hl-add); }
+.md pre code .hljs-deletion { color: var(--hl-del); }
+.md pre code .hljs-emphasis { font-style: italic; }
+.md pre code .hljs-strong { font-weight: 700; }
+
+/* HTML in descriptions: colours and highlights (<span style>, <mark>), <u> */
+.md mark, .cm-lp-html-mark { background: rgba(255, 212, 0, 0.35); color: inherit; border-radius: 3px; padding: 0 0.1em; }
+.md u, .cm-lp-html-u { text-decoration: underline; text-underline-offset: 2px; }
+.md span[style], .cm-lp-html-span { border-radius: 3px; }
+.cm-lp-htmlblock { margin: 4px 0; cursor: text; }
+
+/* ---------- live-preview Markdown editor (Obsidian-style) ---------- */
+.lp-editor .cm-editor {
+  background: transparent;
+  color: var(--text);
+  font-size: 14.5px;
+}
+.lp-editor .cm-editor.cm-focused {
+  outline: none;
+}
+.lp-editor .cm-scroller {
+  font-family: var(--font-sans);
+  line-height: 1.65;
+  overflow: visible;
+}
+.lp-editor .cm-content {
+  padding: 2px 0;
+  caret-color: var(--text);
+}
+.lp-editor .cm-line {
+  padding: 0;
+}
+.lp-editor .cm-cursor {
+  border-left-color: var(--text);
+}
+.lp-editor .cm-selectionBackground,
+.lp-editor .cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--accent) 25%, transparent) !important;
+}
+.lp-editor .cm-placeholder {
+  color: var(--muted);
+}
+.cm-lp-h {
+  font-weight: 650;
+  line-height: 1.35;
+}
+.cm-lp-h1 { font-size: 1.6em; padding-top: 0.4em !important; }
+.cm-lp-h2 { font-size: 1.35em; padding-top: 0.35em !important; }
+.cm-lp-h3 { font-size: 1.17em; padding-top: 0.25em !important; }
+.cm-lp-h4, .cm-lp-h5, .cm-lp-h6 { font-size: 1.05em; }
+.cm-lp-strong { font-weight: 650; }
+.cm-lp-em { font-style: italic; }
+.cm-lp-strike, .cm-lp-done { text-decoration: line-through; color: var(--muted); }
+.cm-lp-code {
+  font-family: ui-monospace, 'IBM Plex Mono', monospace;
+  font-size: 0.9em;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  border-radius: 4px;
+  padding: 0.1em 0.3em;
+}
+.cm-lp-link {
+  color: light-dark(#2f5bd3, #9db6ff);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.cm-lp-link-src { color: var(--muted); }
+.cm-lp-img {
+  display: inline-block;
+  vertical-align: bottom;
+  max-width: 100%;
+  max-height: 420px;
+  border-radius: 6px;
+  margin: 4px 0;
+}
+.cm-lp-quote {
+  border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  padding-left: 12px !important;
+  color: var(--muted);
+}
+.cm-lp-codeblock {
+  font-family: ui-monospace, 'IBM Plex Mono', monospace;
+  font-size: 0.88em;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  padding: 0 10px !important;
+}
+.cm-lp-codeblock-first { border-radius: 6px 6px 0 0; padding-top: 4px !important; }
+.cm-lp-codeblock-last { border-radius: 0 0 6px 6px; padding-bottom: 4px !important; }
+.cm-lp-fence { color: var(--muted); }
+.cm-lp-lang { float: right; font-size: 0.8em; color: var(--muted); font-family: var(--font-sans); }
+/* copy buttons on code blocks: top right, quiet until the block is hovered (always shown on touch screens) */
+.cm-lp-copy, .md-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s, background-color 0.12s;
+}
+.cm-lp-copy { float: right; margin: -2px 6px 0 0; vertical-align: top; }
+.md-code { position: relative; }
+.md-copy { position: absolute; top: 6px; right: 6px; }
+.cm-lp-codeblock-first:hover .cm-lp-copy, .md-code:hover .md-copy, .cm-lp-copy:focus-visible, .md-copy:focus-visible { opacity: 1; }
+.cm-lp-copy:hover, .md-copy:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+.cm-lp-copy[data-done], .md-copy[data-done] { opacity: 1; color: var(--accent); }
+@media (hover: none) {
+  .cm-lp-copy, .md-copy { opacity: 0.7; }
+}
+.cm-lp-table { font-family: ui-monospace, 'IBM Plex Mono', monospace; font-size: 0.88em; }
+.cm-lp-tablewrap { overflow-x: auto; margin: 4px 0; cursor: text; }
+.cm-lp-tablerender { border-collapse: collapse; font-size: 0.95em; }
+.cm-lp-tablerender th, .cm-lp-tablerender td { border: 1px solid var(--border); padding: 4px 10px; vertical-align: top; }
+.cm-lp-tablerender th { background: color-mix(in srgb, var(--text) 5%, transparent); font-weight: 600; text-align: left; }
+.cm-lp-tablerender tr:nth-child(even) td { background: color-mix(in srgb, var(--text) 2%, transparent); }
+.cm-lp-tableimg { max-height: 120px; border-radius: 4px; display: inline-block; }
+.cm-lp-bullet { color: var(--muted); display: inline-block; width: 0.9em; }
+.cm-lp-hr {
+  display: inline-block;
+  width: 100%;
+  height: 0;
+  border-top: 1px solid var(--border);
+  vertical-align: middle;
+}
+.cm-lp-task {
+  width: 15px;
+  height: 15px;
+  margin: 0 6px 0 0;
+  vertical-align: -2px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* leading spaces of an indented line (see livePreview): a fixed width, so 4 spaces are 2em wide */
+.lp-editor .cm-lp-indent {
+  display: inline-block;
+  white-space: pre;
+  overflow: hidden;
+  vertical-align: top;
+}
+
+/* folding (Obsidian-style): an arrow in the left margin, a small pill where text is folded away */
+.lp-editor .cm-gutters {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  margin-left: -12px;
+  width: 12px;
+}
+.lp-editor .cm-foldGutter .cm-gutterElement {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  line-height: 1.65;
+  cursor: pointer;
+}
+.cm-lp-fold {
+  font-size: 17px;
+  line-height: inherit;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.cm-lp-fold.closed {
+  opacity: 0.9;
+}
+.lp-editor:hover .cm-lp-fold.open,
+.lp-editor .cm-foldGutter .cm-gutterElement:hover .cm-lp-fold {
+  opacity: 0.7;
+}
+.cm-lp-folded {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  color: var(--muted);
+  cursor: pointer;
+}
+@media (hover: none) {
+  .cm-lp-fold.open {
+    opacity: 0.45;
+  }
+}

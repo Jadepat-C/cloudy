@@ -1,5 +1,6 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { beside, type Resolve } from './md/images'
 import { Sharing } from './Sharing'
 import { api, contentUrl, fail, features, fileKind, handheld, isDocument, thumbUrl, type Node } from './api'
 
@@ -116,7 +117,7 @@ function Content({ file }: { file: Seen }) {
     )
   }
   if (kind === 'pdf') return <Pdf url={url} />
-  if (kind === 'text') return <Text url={url} />
+  if (kind === 'text') return <Text url={url} markdown={/\.(md|markdown)$/i.test(file.name) ? beside(file.root, file.path) : undefined} />
   return <Note>There is no preview for this kind of file.</Note>
 }
 
@@ -160,7 +161,9 @@ function Converted({ file }: { file: Seen }) {
 
 const SHOWN = 200_000
 
-function Text({ url }: { url: string }) {
+const Markdown = lazy(() => import('./md/Markdown').then((m) => ({ default: m.Markdown })))
+
+function Text({ url, markdown }: { url: string; markdown?: Resolve }) {
   const [text, setText] = useState<string | null>(null)
   useEffect(() => {
     const gone = new AbortController()
@@ -178,6 +181,14 @@ function Text({ url }: { url: string }) {
     return () => gone.abort()
   }, [url])
   // text, never markup: React escapes it, so an HTML file is shown as its source
+  if (text !== null && markdown)
+    return (
+      <Suspense fallback={<Note>Loading…</Note>}>
+        <div className="mx-auto max-w-[72ch] p-5">
+          <Markdown source={text} resolve={markdown} />
+        </div>
+      </Suspense>
+    )
   return text === null ? <Note>Loading…</Note> : <pre className="p-4 text-sm break-words whitespace-pre-wrap">{text}</pre>
 }
 
