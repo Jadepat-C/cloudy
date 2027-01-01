@@ -688,6 +688,27 @@ def pdf_saves(alice):
     check("nor for readers", get(guest, f"/api/pdf/{node}")[1]["writable"] is False and put(guest, b"%PDF-1.7", rev)[0] == 403)
     check("no leftovers", os.listdir(f"{data}/.cloudy/tmp") == [] or all(not open(f"{data}/.cloudy/tmp/{f}", "rb").read().startswith(b"<html") for f in os.listdir(f"{data}/.cloudy/tmp")))
 
+    # in the document editor
+    rights = lambda c: {k: c["config"]["document"]["permissions"][k] for k in ("edit", "fillForms", "comment")}
+    everything, nothing = {"edit": True, "fillForms": True, "comment": True}, {"edit": False, "fillForms": False, "comment": False}
+    mine = get(pia, f"/api/office/{node}")[1]
+    check("the editor may change a PDF", rights(mine) == everything and mine["config"]["documentType"] == "pdf")
+    check("readers may only look", rights(get(guest, f"/api/office/{node}")[1]) == nothing)
+    post(pia, "/api/folders", {"path": "forms"}); upload(pia, "forms/f.pdf", b"%PDF-1.7 blank")
+    visitor = {}
+    for level in ["edit", "collect", "download"]:
+        s, link = post(pia, f"/api/nodes/{node_id(pia, '', 'forms')}/links", {"access": level})
+        token = link.get("token") or link["url"].rsplit("/", 1)[1]
+        visitor[level] = rights(get("", f"/api/public/{token}/office?path=f.pdf")[1])
+    check("an edit link may change a PDF", visitor["edit"] == everything, str(visitor))
+    check("a fill-in link fills and signs but doesn't rewrite", visitor["collect"] == {"edit": False, "fillForms": True, "comment": True}, str(visitor))
+    check("a download link may only look", visitor["download"] == nothing, str(visitor))
+    key = mine["config"]["document"]["key"]
+    check("something that isn't a PDF is not saved over one", report(key, 6, [mine["config"]["editorConfig"]["user"]["id"]], b"<html>")[1] == {"error": 1}
+          and open(f"{home}/doc.pdf", "rb").read() == b"%PDF-1.7 second")
+    check("the editor's PDF is saved", report(key, 2, [mine["config"]["editorConfig"]["user"]["id"]], b"%PDF-1.7 third")[1] == {"error": 0}
+          and open(f"{home}/doc.pdf", "rb").read() == b"%PDF-1.7 third")
+
 def google_import(alice):
     gail = person(alice, "gail")
     home = f"{data}/files/gail/Google Drive"

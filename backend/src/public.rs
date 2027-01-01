@@ -233,7 +233,7 @@ pub async fn thumb(State(app): State<App>, Path(token): Path<String>, Query(q): 
 pub async fn document(State(app): State<App>, Path(token): Path<String>, Query(q): Query<At>, headers: HeaderMap) -> AppResult<Json<Value>> {
     let (link, n, maker) = inside(&app, &token, &headers, &q.path, READ).await?;
     let have = may(&app, &link, &maker, &n.path).await?;
-    office::guest(&app, &n, link.id, have & WRITE != 0, have & DOWNLOAD != 0).await
+    office::guest(&app, &n, link.id, have & WRITE != 0, link.access == "collect", have & DOWNLOAD != 0).await
 }
 
 #[derive(Deserialize)]

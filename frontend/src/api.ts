@@ -104,6 +104,10 @@ export const isDocument = (name: string) => isOffice(name) || /\.(txt|csv|pdf)$/
 /** Whether a click goes to the editor: office files, and for people who may only look, anything it can show. */
 export const opensInEditor = (name: string, download: boolean) => features.office && (isOffice(name) || (!download && isDocument(name)))
 
+/** A phone, tablet or very narrow window: the free document editor only shows files there, it can't change them. */
+export const handheld = () =>
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) || innerWidth < 700
+
 const KINDS = {
   image: /\.(jpe?g|png|gif|webp|avif|heic|heif|tiff?|bmp)$/i,
   raw: /\.(dng|cr2|cr3|nef|arw|raf|orf|rw2|pef|srw)$/i,

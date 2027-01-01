@@ -4,7 +4,7 @@
 import { degrees, PDFCheckBox, PDFDocument, PDFDropdown, PDFRadioGroup, PDFTextField, rgb, StandardFonts, type PDFImage, type PDFPage, type PDFWidgetAnnotation } from '@cantoo/pdf-lib'
 import type { PDFDocumentProxy, PageViewport } from 'pdfjs-dist'
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { api, contentUrl, errorText, fail, hashFor, join, type Listing } from './api'
+import { api, ApiError, contentUrl, errorText, fail, hashFor, join, type Listing } from './api'
 import { ChevronLeft } from 'lucide-react'
 import { ask, confirmAsk, Dialog, tell } from './ui'
 
@@ -37,7 +37,30 @@ function picture(text: string, size: number) {
   return { src: canvas.toDataURL('image/png'), w: canvas.width / scale, h: canvas.height / scale }
 }
 
-export default function PdfTools({ id }: { id: string }) {
+/** A PDF opened through a public link: where it is in the link, and what to do around it. */
+export type Visitor = { token: string; path: string; name: string; onClose: () => void; onSaved: () => void }
+type Props = { id: string; visitor?: undefined } | { id?: undefined; visitor: Visitor }
+
+/** What the visitor's copy is called on the server right now, so that a newer change isn't written over. */
+async function revision({ token, path }: Visitor) {
+  if (!path) return (await api<{ rev: string }>(`/public/${token}`)).rev
+  const folder = path.split('/').slice(0, -1).join('/')
+  const listed = await api<{ entries: { path: string; rev: string }[] }>(`/public/${token}/files?path=${encodeURIComponent(folder)}`)
+  const found = listed.entries.find((e) => e.path === path)
+  if (!found) throw new Error()
+  return found.rev
+}
+
+/** Hands the visitor their own work when it can't be saved over the file. */
+function keep(bytes: Uint8Array, name: string) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }))
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
+}
+
+export default function PdfTools({ id, visitor }: Props) {
   const [opened, setOpened] = useState<Opened | null>(null)
   const [data, setData] = useState<Uint8Array | null>(null)
   const [view, setView] = useState<PDFDocumentProxy | null>(null)
@@ -75,15 +98,18 @@ export default function PdfTools({ id }: { id: string }) {
   }
 
   async function load() {
-    const o = await api<Opened>(`/pdf/${id}`)
-    const response = await fetch(contentUrl(o.root, o.path), { cache: 'no-store' })
+    const o: Opened = visitor
+      ? { name: visitor.name, root: null, path: visitor.path, rev: await revision(visitor), writable: true }
+      : await api<Opened>(`/pdf/${id}`)
+    const url = visitor ? `/api/public/${visitor.token}/content?path=${encodeURIComponent(visitor.path)}` : contentUrl(o.root, o.path)
+    const response = await fetch(url, { cache: 'no-store' })
     if (!response.ok) throw new Error()
     await show(new Uint8Array(await response.arrayBuffer()))
     setOpened(o)
   }
   useEffect(() => {
     load().catch((e) => setError(e?.message?.includes('encrypted') ? 'This PDF is password-protected, so it can’t be changed here.' : errorText(e)))
-  }, [id])
+  }, [id, visitor?.token, visitor?.path])
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => changed && e.preventDefault()
@@ -164,6 +190,19 @@ export default function PdfTools({ id }: { id: string }) {
   const save = () =>
     working('Saving…', async () => {
       const bytes = await build()
+      if (visitor) {
+        const res = await fetch(`/api/public/${visitor.token}/replace?path=${encodeURIComponent(visitor.path)}&rev=${encodeURIComponent(opened!.rev)}`, { method: 'PUT', body: bytes as BodyInit })
+        const r = await res.json().catch(() => null)
+        if (res.status === 409 && r?.error === 'changed') {
+          keep(bytes, opened!.name)
+          return 'Someone else changed this file, so yours was not saved over it. Your copy has been downloaded.'
+        }
+        if (!res.ok) throw new ApiError(r?.error ?? 'failed')
+        await show(bytes)
+        setOpened({ ...opened!, rev: r.rev })
+        visitor.onSaved()
+        return 'Saved.'
+      }
       const res = await fetch(`/api/pdf/${id}?rev=${opened!.rev}`, { method: 'PUT', body: bytes as BodyInit })
       const r = await res.json()
       if (!res.ok) throw new Error(r.error)
@@ -244,7 +283,22 @@ export default function PdfTools({ id }: { id: string }) {
     }
   }
 
-  if (error) return <p className="m-auto p-6 text-center">{error} <a className="underline" href="#/files">Back to files</a></p>
+  const leave = () => (changed ? confirmAsk('Leave without saving?', { body: 'What you added to this PDF will be lost.', action: 'Leave', danger: true }) : Promise.resolve(true))
+  if (error)
+    return (
+      <p className="m-auto p-6 text-center">
+        {error}{' '}
+        {visitor ? (
+          <button className="cursor-pointer underline" onClick={visitor.onClose}>
+            Close
+          </button>
+        ) : (
+          <a className="underline" href="#/files">
+            Back to files
+          </a>
+        )}
+      </p>
+    )
   if (!opened || !view) return <p className="m-auto p-6 text-muted">Loading…</p>
   const button = (t: Tool, label: string) => (
     <button className={tool === t ? 'btn-primary' : 'btn'} aria-pressed={tool === t} onClick={() => (t === 'sign' ? setDialog('sign') : setTool(t))}>
@@ -254,25 +308,35 @@ export default function PdfTools({ id }: { id: string }) {
   return (
     <div className="flex h-dvh flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-line bg-paper p-2">
-        <a className="btn" href={hashFor(opened.root, opened.path.split('/').slice(0, -1).join('/'))} onClick={(e) => {
-          if (!changed) return
-          e.preventDefault()
-          const to = e.currentTarget.hash
-          confirmAsk('Leave without saving?', { body: 'What you added to this PDF will be lost.', action: 'Leave', danger: true }).then((yes) => yes && (location.hash = to))
-        }}>
-          <ChevronLeft size={16} /> Files
-        </a>
+        {visitor ? (
+          <button className="btn" onClick={() => void leave().then((yes) => yes && visitor.onClose())}>
+            <ChevronLeft size={16} /> Back
+          </button>
+        ) : (
+          <a className="btn" href={hashFor(opened.root, opened.path.split('/').slice(0, -1).join('/'))} onClick={(e) => {
+            if (!changed) return
+            e.preventDefault()
+            const to = e.currentTarget.hash
+            leave().then((yes) => yes && (location.hash = to))
+          }}>
+            <ChevronLeft size={16} /> Files
+          </a>
+        )}
         <h1 className="min-w-0 flex-1 truncate font-semibold">{opened.name}</h1>
         {button('move', 'Move')}
         {button('text', 'Add text')}
         {button('sign', 'Sign')}
         {button('mark', 'Highlight')}
-        <button className="btn" onClick={() => setDialog('join')}>
-          Join
-        </button>
-        <button className="btn" onClick={extract}>
-          Extract pages
-        </button>
+        {!visitor && (
+          <>
+            <button className="btn" onClick={() => setDialog('join')}>
+              Join
+            </button>
+            <button className="btn" onClick={extract}>
+              Extract pages
+            </button>
+          </>
+        )}
         <button className="btn-primary" disabled={!changed || !opened.writable} onClick={save}>
           Save
         </button>

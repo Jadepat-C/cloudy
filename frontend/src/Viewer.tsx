@@ -1,7 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { useEffect, useRef, useState } from 'react'
 import { Sharing } from './Sharing'
-import { api, contentUrl, fail, features, fileKind, isDocument, thumbUrl, type Node } from './api'
+import { api, contentUrl, fail, features, fileKind, handheld, isDocument, thumbUrl, type Node } from './api'
 
 /** One file to look at, and where it is. */
 export type Seen = Node & { root: string | null; download: boolean }
@@ -43,14 +43,15 @@ export function Viewer({ file, around = [], onClose }: { file: Seen; around?: Se
             </button>
           </>
         )}
-        {current.download && fileKind(current.name) === 'pdf' && (
-          <a className="btn" href={`#/pdf/${current.id}`}>
-            Sign or change
+        {features.office && isDocument(current.name) && !(handheld() && current.download && fileKind(current.name) === 'pdf') && (
+          <a className="btn" href={`#/edit/${current.id}`}>
+            {current.download && fileKind(current.name) === 'pdf' ? 'Edit PDF' : 'Open in editor'}
           </a>
         )}
-        {features.office && isDocument(current.name) && (
-          <a className="btn" href={`#/edit/${current.id}`}>
-            Open in editor
+        {/* the editor has no joining or splitting; without an editor this is also where a PDF is changed */}
+        {current.download && fileKind(current.name) === 'pdf' && (
+          <a className="btn" href={`#/pdf/${current.id}`}>
+            {features.office && !handheld() ? 'Join or extract pages' : 'Sign or change'}
           </a>
         )}
         {current.download && (

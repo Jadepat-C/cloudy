@@ -147,7 +147,7 @@ fn kind(ext: &str) -> Option<(&'static str, bool)> {
         "doc" | "odt" | "rtf" | "txt" => ("word", false),
         "xls" | "ods" | "csv" => ("cell", false),
         "ppt" | "odp" => ("slide", false),
-        "pdf" => ("pdf", false),
+        "pdf" => ("pdf", true),
         _ => return None,
     })
 }
@@ -174,17 +174,19 @@ pub async fn open(State(app): State<App>, Auth(u): Auth, Path(node): Path<Uuid>)
     let write = editable && have & WRITE != 0;
     let comment = editable && (write || have & COMMENT != 0);
     let who = Who { user: Some(u.id), link: None, id: u.id.to_string(), name: u.username.clone() };
-    config(&app, office, &n, who, Rights { write, comment, download: have & DOWNLOAD != 0 }).await
+    config(&app, office, &n, who, Rights { write, change: write, comment, download: have & DOWNLOAD != 0 }).await
 }
 
 /// The same for a visitor of a public link: no account, and no name but "Guest".
-pub async fn guest(app: &App, n: &Node, link: Uuid, write: bool, download: bool) -> AppResult<Json<Value>> {
+pub async fn guest(app: &App, n: &Node, link: Uuid, write: bool, fill_only: bool, download: bool) -> AppResult<Json<Value>> {
     let office = office(app)?;
     let ext = extension(&n.name);
     let (_, editable) = kind(&ext).filter(|_| !n.is_dir).ok_or_else(|| bad("not_a_document"))?;
     let write = editable && write;
+    // a PDF can be filled in and signed without being able to change what is printed on it; other documents can't
+    let change = write && !(fill_only && ext == "pdf");
     let who = Who { user: None, link: Some(link), id: format!("guest-{}", Uuid::new_v4().simple()), name: "Guest".into() };
-    config(app, office, n, who, Rights { write, comment: write, download }).await
+    config(app, office, n, who, Rights { write, change, comment: write, download }).await
 }
 
 /// Who is opening a document: someone with an account, or a visitor of a link.
@@ -196,13 +198,16 @@ struct Who {
 }
 
 struct Rights {
+    /// fill in forms
     write: bool,
+    /// change the document itself
+    change: bool,
     comment: bool,
     download: bool,
 }
 
 async fn config(app: &App, office: &Office, n: &Node, who: Who, may: Rights) -> AppResult<Json<Value>> {
-    let Rights { write, comment, download } = may;
+    let Rights { write, change, comment, download } = may;
     let node = n.id;
     let ext = extension(&n.name);
     let (document_type, _) = kind(&ext).ok_or_else(|| bad("not_a_document"))?;
@@ -251,7 +256,7 @@ async fn config(app: &App, office: &Office, n: &Node, who: Who, may: Rights) -> 
             "title": n.name,
             "url": format!("{}/office/file/{node}?t={proof}", office.cloudy),
             "permissions": {
-                "edit": write, "comment": comment, "review": write, "fillForms": write,
+                "edit": change, "comment": comment, "review": change, "fillForms": write,
                 "download": download, "print": download, "copy": download,
             },
         },
@@ -466,8 +471,13 @@ async fn download(app: &App, office: &Office, url: &str, tmp: &str, ext: &str) -
         tokio::task::spawn_blocking(move || f.write_all_at(&chunk, offset)).await.map_err(anyhow::Error::from)??;
         offset += len;
     }
-    // Office files are ZIP archives; anything else here is an error page, not a document
-    if offset == 0 || (matches!(ext, "docx" | "xlsx" | "pptx") && start != b"PK") {
+    // Office files are ZIP archives and PDFs say so; anything else here is an error page, not a document
+    let expected: Option<&[u8]> = match ext {
+        "docx" | "xlsx" | "pptx" => Some(b"PK"),
+        "pdf" => Some(b"%P"),
+        _ => None,
+    };
+    if offset == 0 || expected.is_some_and(|e| start != e) {
         return Err(AppError::Internal(anyhow::anyhow!("the document server sent something that is not a {ext} file")));
     }
     Ok(())

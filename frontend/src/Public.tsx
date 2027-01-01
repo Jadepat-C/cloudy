@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowUp, Download, Pencil, Upload, X } from 'lucide-react'
-import { api, ApiError, errorText, fail, fileKind, size } from './api'
+import { api, ApiError, errorText, fail, fileKind, handheld, size } from './api'
 import { Editor } from './Editor'
 import { FileMark } from './FileMark'
 import { confirmAsk, Dialog, tell } from './ui'
@@ -15,8 +15,11 @@ type Listed = { entries: Entry[]; add: boolean }
 const DOCUMENT = /\.(docx?|xlsx?|pptx?|od[tsp]|rtf|txt|csv|pdf)$/i
 const at = (path: string) => `path=${encodeURIComponent(path)}`
 /** Edited by the document editor when there is one; everything else that is text is edited here. */
-const EDITABLE_OFFICE = /\.(docx|xlsx|pptx)$/i
+const EDITABLE_OFFICE = /\.(docx|xlsx|pptx|pdf)$/i
 const MAX_TEXT = 2 * 1024 * 1024
+const PDF = /\.pdf$/i
+// loaded only when a visitor fills in a PDF
+const PdfTools = lazy(() => import('./PdfTools'))
 
 async function replace(token: string, target: Target, body: Blob) {
   const res = await fetch(`/api/public/${token}/replace?${at(target.path)}&rev=${encodeURIComponent(target.rev)}`, { method: 'PUT', body })
@@ -33,6 +36,7 @@ export function Public({ token }: { token: string }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [preview, setPreview] = useState<{ path: string; name: string } | null>(null)
   const [text, setText] = useState<Target | null>(null)
+  const [pdf, setPdf] = useState<{ path: string; name: string } | null>(null)
   // counts changes made here, so that what is listed is read again
   const [changed, setChanged] = useState(0)
   const saved = () => (setChanged((n) => n + 1), load())
@@ -87,8 +91,13 @@ export function Public({ token }: { token: string }) {
                       <Pencil size={16} /> Edit text
                     </button>
                   )}
+                  {!info.is_dir && info.write && PDF.test(info.name) && (
+                    <button className="btn-primary" onClick={() => (info.office && !handheld() ? setEditing('') : setPdf({ path: '', name: info.name }))}>
+                      <Pencil size={16} /> Fill in
+                    </button>
+                  )}
                   {!info.is_dir && info.write && <Replace token={token} target={{ path: '', name: info.name, size: info.size, rev: info.rev }} onDone={saved} />}
-                  {whole && info.office && DOCUMENT.test(info.name) && !(info.write && isText(info.name, info.size)) && (
+                  {whole && info.office && DOCUMENT.test(info.name) && !(info.write && (isText(info.name, info.size) || PDF.test(info.name))) && (
                     <button className="btn-primary" onClick={whole}>
                       {info.write && EDITABLE_OFFICE.test(info.name) ? 'Open and edit' : 'Open'}
                     </button>
@@ -101,12 +110,19 @@ export function Public({ token }: { token: string }) {
                   )}
                 </div>
                 {!info.is_dir && !downloads && !whole && <p className="text-sm text-muted">This file has no preview, and this link doesn't allow downloading it.</p>}
-                {info.is_dir && <Browse token={token} downloads={!!downloads} opener={opener} onText={setText} changed={changed} onChanged={saved} />}
+                {info.is_dir && <Browse token={token} downloads={!!downloads} opener={opener} onText={setText} onPdf={(n) => (info.office && !handheld() ? setEditing(n.path) : setPdf(n))} changed={changed} onChanged={saved} />}
               </>
             )}
           </>
         )}
       </div>
+      {pdf && (
+        <div className="fixed inset-0 z-20 flex flex-col overflow-hidden bg-paper">
+          <Suspense fallback={<p className="m-auto p-6 text-muted">Loading…</p>}>
+            <PdfTools key={pdf.path} visitor={{ token, path: pdf.path, name: pdf.name, onClose: () => setPdf(null), onSaved: saved }} />
+          </Suspense>
+        </div>
+      )}
       {text && <TextEditor token={token} target={text} onClose={() => setText(null)} onSaved={saved} />}
       {preview && (
         <Dialog title={preview.name} onClose={() => setPreview(null)}>
@@ -122,6 +138,7 @@ function Browse({
   downloads,
   opener,
   onText,
+  onPdf,
   changed,
   onChanged,
 }: {
@@ -129,6 +146,7 @@ function Browse({
   downloads: boolean
   opener: (path: string, name: string, thumb: boolean) => (() => void) | null
   onText: (target: Target) => void
+  onPdf: (target: Target) => void
   changed: number
   onChanged: () => void
 }) {
@@ -155,7 +173,8 @@ function Browse({
         {!listed.entries.length && <li className="py-3 text-sm text-muted">This folder is empty.</li>}
         {listed.entries.map((n) => {
           const edits = writable && !n.is_dir && isText(n.name, n.size)
-          const open = n.is_dir ? () => setDir(n.path) : edits ? () => onText(n) : opener(n.path, n.name, n.thumb)
+          const fills = writable && !n.is_dir && PDF.test(n.name)
+          const open = n.is_dir ? () => setDir(n.path) : edits ? () => onText(n) : fills ? () => onPdf(n) : opener(n.path, n.name, n.thumb)
           const address = `/api/public/${token}/content?${at(n.path)}`
           return (
             <li key={n.path} className="flex items-center gap-2 border-b border-line py-1.5">
