@@ -35,6 +35,13 @@ Needs Docker, and a reverse proxy with HTTPS in front.
     ./setup.sh
     docker compose up -d --build
 
+To use the published images (x86-64) instead of building, add these to `deploy/.env`:
+
+    CLOUDY_IMAGE=ghcr.io/jadepat-c/cloudy:0.1.0
+    CLOUDY_WORKER_IMAGE=ghcr.io/jadepat-c/cloudy-worker:0.1.0
+
+and run `docker compose pull && docker compose up -d --no-build`.
+
 The app listens on `127.0.0.1:8090`. Open your address and enter the setup code to create the first account.
 
 - **Reverse proxy:** allow large request bodies and don't buffer them (nginx: `client_max_body_size 0;`,
