@@ -2,7 +2,6 @@
 
 use axum::{Json, extract::State};
 use chrono::{DateTime, Utc};
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor, message::Mailbox};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -15,24 +14,6 @@ use crate::{
     error::{AppResult, bad},
     library::Node,
 };
-
-pub struct Mailer {
-    transport: AsyncSmtpTransport<Tokio1Executor>,
-    from: Mailbox,
-}
-
-impl Mailer {
-    /// `url` as lettre reads it: smtps://user:password@host, or smtp://host:587?tls=required
-    pub fn new(url: &str, from: &str) -> anyhow::Result<Mailer> {
-        Ok(Mailer { transport: AsyncSmtpTransport::<Tokio1Executor>::from_url(url)?.build(), from: from.parse()? })
-    }
-
-    async fn send(&self, to: &str, subject: &str, body: String) -> anyhow::Result<()> {
-        let message = Message::builder().from(self.from.clone()).to(to.parse()?).subject(subject).body(body)?;
-        self.transport.send(message).await?;
-        Ok(())
-    }
-}
 
 pub async fn store(db: &PgPool, user: Uuid, kind: &str, actor: &str, node: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -52,7 +33,7 @@ pub async fn store(db: &PgPool, user: Uuid, kind: &str, actor: &str, node: Uuid)
 /// Tells someone, in the app and by email if they want that.
 pub async fn tell(app: &App, user: Uuid, kind: &'static str, actor: &str, node: &Node) -> AppResult<()> {
     store(&app.db, user, kind, actor, node.id).await?;
-    let Some(mailer) = app.mailer.clone() else { return Ok(()) };
+    let Some(mailer) = crate::mail::mailer(app).await? else { return Ok(()) };
     let to: Option<(String,)> = sqlx::query_as("SELECT email FROM users WHERE id = $1 AND notify_email AND email IS NOT NULL AND NOT disabled")
         .bind(user)
         .fetch_optional(&app.db)

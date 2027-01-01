@@ -9,6 +9,7 @@ pub mod worker;
 pub mod activity;
 pub mod crypto;
 mod inbox;
+mod mail;
 mod office;
 pub mod import;
 mod dav;

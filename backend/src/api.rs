@@ -25,7 +25,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::{activity, auth, dav, error::AppResult, files, index, inbox, gdrive, notes, office, private, profile, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
+use crate::{activity, auth, dav, error::AppResult, files, index, inbox, mail, gdrive, notes, office, private, profile, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Config {
@@ -123,7 +123,8 @@ pub struct App {
     pub dummy_hash: String,
     busy_uploads: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) office: Option<Arc<office::Office>>,
-    pub(crate) mailer: Option<Arc<inbox::Mailer>>,
+    /// from SMTP_URL; used until email is set up in the app
+    pub(crate) env_mailer: Option<Arc<mail::Mailer>>,
     pub(crate) offered: Arc<index::Offered>,
     pub(crate) converting: Arc<index::Converting>,
     pub(crate) editing: Arc<notes::Editing>,
@@ -369,13 +370,13 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("hash: {e}"))?
         .to_string();
     let office = office::Office::from_config(&cfg).context("document server settings")?;
-    let mailer = match cfg.smtp_url.as_deref().filter(|u| !u.trim().is_empty()) {
-        Some(url) => Some(Arc::new(inbox::Mailer::new(url, &cfg.smtp_from).context("SMTP_URL / SMTP_FROM")?)),
+    let env_mailer = match cfg.smtp_url.as_deref().filter(|u| !u.trim().is_empty()) {
+        Some(url) => Some(Arc::new(mail::Mailer::from_url(url, &cfg.smtp_from).context("SMTP_URL / SMTP_FROM")?)),
         None => None,
     };
     let app = App {
         office,
-        mailer,
+        env_mailer,
         cfg: Arc::new(cfg),
         db,
         lib: Arc::new(lib),
@@ -434,6 +435,8 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/me/2fa/enable", post(auth::totp_enable))
         .route("/me/2fa/disable", post(auth::totp_disable))
         .route("/users", get(auth::list_users))
+        .route("/admin/email", get(mail::get_settings).post(mail::save_settings))
+        .route("/admin/email/test", post(mail::test))
         .route("/me/profile", post(profile::save))
         .route("/me/avatar", axum::routing::put(profile::set_picture).delete(profile::remove_picture).layer(DefaultBodyLimit::max(profile::MAX_PICTURE)))
         .route("/avatars/{id}", get(profile::picture))

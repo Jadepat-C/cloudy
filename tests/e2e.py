@@ -1378,6 +1378,25 @@ try:
     me = lambda who: json.loads(req("GET", "/api/me", cookie=who)[1])
     people = lambda: {p["username"]: p for p in json.loads(req("GET", "/api/users", cookie=alice)[1])}
     post_as = lambda who, path, body: req("POST", path, body, who)[0]
+    email = lambda who=alice: json.loads(req("GET", "/api/admin/email", cookie=who)[1])
+    test_mail = lambda who=alice: req("POST", "/api/admin/email/test", {"to": "t@example.test"}, who)
+    smtp = {"enabled": True, "host": "127.0.0.1", "port": SMTP, "security": "none", "username": "", "from_email": "app@example.test", "from_name": "Cloudy, app"}
+    check("email is the environment's until set up", email()["from_environment"] is True and email()["host"] == "")
+    check("only admins see or set email", req("GET", "/api/admin/email", cookie=bob)[0] == 403 and post_as(bob, "/api/admin/email", smtp) == 403 and test_mail(bob)[0] == 403)
+    check("off means off, whatever the environment says", post_as(alice, "/api/admin/email", {**smtp, "enabled": False}) == 200 and me(alice)["mail"] is False
+          and json.loads(test_mail()[1])["ok"] is False)
+    check("a wrong server is reported", post_as(alice, "/api/admin/email", {**smtp, "port": 1}) == 200 and json.loads(test_mail()[1])["ok"] is False)
+    before = len(mails)
+    check("saved settings send", post_as(alice, "/api/admin/email", smtp) == 200 and json.loads(test_mail()[1]) == {"ok": True}
+          and len(mails) == before + 1 and "app@example.test" in mails[-1] and me(alice)["mail"] is True)
+    secret = {**smtp, "host": "mail.example.test", "security": "starttls", "username": "app", "password": "hunter2-smtp"}
+    check("the password is not given back", post_as(alice, "/api/admin/email", secret) == 200 and email()["has_password"] and "hunter2" not in json.dumps(email()))
+    kept = {k: v for k, v in secret.items() if k != "password"}
+    check("it is kept for the same server", post_as(alice, "/api/admin/email", {**kept, "from_name": "C"}) == 200 and email()["has_password"])
+    check("and not sent anywhere else", post_as(alice, "/api/admin/email", {**kept, "host": "other.example.test"}) == 400
+          and post_as(alice, "/api/admin/email", {**kept, "security": "none"}) == 400)
+    check("nonsense is refused", post_as(alice, "/api/admin/email", {**smtp, "from_email": "x"}) == 400 and post_as(alice, "/api/admin/email", {**smtp, "from_name": "a\r\nBcc: b"}) == 400)
+    check("restored", post_as(alice, "/api/admin/email", {**smtp, "password": ""}) == 200 and not email()["has_password"])
     check("a profile is saved", post_as(bob, "/api/me/profile", {"display_name": "  Bob Smith ", "color": "#2f5bd3", "theme": "dark"}) == 200
           and (me(bob)["display_name"], me(bob)["color"], me(bob)["theme"]) == ("Bob Smith", "#2f5bd3", "dark"))
     check("a colour is only a colour", post_as(bob, "/api/me/profile", {"color": "red;x:y"}) == 400 and post_as(bob, "/api/me/profile", {"theme": "pink"}) == 400

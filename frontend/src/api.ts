@@ -52,6 +52,8 @@ const messages: Record<string, string> = {
   too_big_to_edit: 'This file is too big to edit here.',
   not_utf8: "This file isn't UTF-8 text, so it can't be edited here.",
   bad_email: 'That is not an email address.',
+  smtp_host: 'Enter the mail server.',
+  smtp_password_again: 'Type the password again: the server, port, encryption or username changed.',
   not_a_document: "That file can't be opened in the editor.",
   not_yourself: 'Use the settings above for your own account.',
   password_off: 'Password sign-in is switched off.',

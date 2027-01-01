@@ -352,7 +352,7 @@ pub async fn me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>>
     let s = signin::switches(&app.db).await?;
     Ok(Json(json!({ "display_name": display_name, "color": color, "theme": theme, "avatar": avatar,
                     "username": u.username, "is_admin": u.is_admin, "totp": u.totp_on, "email": email, "notify_email": notify,
-                    "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": app.mailer.is_some(),
+                    "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": crate::mail::mailer(&app).await?.is_some(),
                     "has_password": has_password, "password_login": s.password, "passkey_login": s.passkeys, "totp_allowed": s.totp })))
 }
 

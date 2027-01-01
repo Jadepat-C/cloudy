@@ -12,6 +12,7 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 - Sharing with people and groups, your own sharing roles, team folders, public links (view, download, upload or edit; password, expiry, a name), size limits. Moving someone else's file
   into your own folder leaves the original in their trash. Only the owner (or a team folder's managers) can delete from it for good
 - A profile with display name, picture, colour and light or dark theme; an Admin area for users, groups and settings
+- Email notifications, with the mail server set under Admin → Email (or `SMTP_URL` and `SMTP_FROM`)
 - Favourites, coloured tags and a Recent page
 - A folder tree, drag and drop, and a sidebar you can rearrange
 - Locking files and folders against being deleted, moved or renamed, or as view only

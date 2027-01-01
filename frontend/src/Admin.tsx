@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { FolderTree, History, KeyRound, Pencil, Plus, Search, ShieldCheck, ShieldOff, UserCheck, UserPlus, UserRound, UserX, Users, UsersRound, Webhook } from 'lucide-react'
+import { FolderTree, History, KeyRound, Mail, Pencil, Plus, Search, ShieldCheck, ShieldOff, UserCheck, UserPlus, UserRound, UserX, Users, UsersRound, Webhook } from 'lucide-react'
 import { AuditLog } from './AuditLog'
 import { api, errorText, fail, size, when, type Me } from './api'
 import { Avatar, shownName } from './Avatar'
+import { EmailSettings } from './EmailSettings'
 import { Roles } from './Roles'
 import { Sharing } from './Sharing'
 import { SignInSettings } from './SignInSettings'
@@ -15,6 +16,7 @@ const TABS = [
   { id: 'groups', label: 'Groups', icon: UsersRound },
   { id: 'folders', label: 'Team folders', icon: FolderTree },
   { id: 'signin', label: 'Sign-in', icon: KeyRound },
+  { id: 'email', label: 'Email', icon: Mail },
   { id: 'roles', label: 'Roles', icon: ShieldCheck },
   { id: 'webhooks', label: 'Webhooks', icon: Webhook },
   { id: 'activity', label: 'Activity', icon: History },
@@ -31,6 +33,7 @@ export function Admin({ me, section }: { me: Me; section: string }) {
         {at === 'groups' && <Groups />}
         {at === 'folders' && <Spaces />}
         {at === 'signin' && <SignInSettings />}
+        {at === 'email' && <EmailSettings me={me} />}
         {at === 'roles' && <Roles />}
         {at === 'webhooks' && <Webhooks />}
         {at === 'activity' && <AuditLog />}
