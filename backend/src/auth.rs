@@ -342,10 +342,16 @@ pub async fn logout(State(app): State<App>, headers: HeaderMap) -> AppResult<Res
 }
 
 pub async fn me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
-    let (email, notify, has_password): (Option<String>, bool, bool) =
-        sqlx::query_as("SELECT email, notify_email, password_hash IS NOT NULL FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
+    type Row = (Option<String>, bool, bool, String, String, String, Option<Uuid>);
+    let (email, notify, has_password, display_name, color, theme, avatar): Row = sqlx::query_as(
+        "SELECT email, notify_email, password_hash IS NOT NULL, display_name, color, theme, avatar_id FROM users WHERE id = $1",
+    )
+    .bind(u.id)
+    .fetch_one(&app.db)
+    .await?;
     let s = signin::switches(&app.db).await?;
-    Ok(Json(json!({ "username": u.username, "is_admin": u.is_admin, "totp": u.totp_on, "email": email, "notify_email": notify,
+    Ok(Json(json!({ "display_name": display_name, "color": color, "theme": theme, "avatar": avatar,
+                    "username": u.username, "is_admin": u.is_admin, "totp": u.totp_on, "email": email, "notify_email": notify,
                     "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": app.mailer.is_some(),
                     "has_password": has_password, "password_login": s.password, "passkey_login": s.passkeys, "totp_allowed": s.totp })))
 }
@@ -497,18 +503,35 @@ pub(crate) fn admin(u: &User) -> AppResult<()> {
 
 /// Everyone's username: needed to pick who to share with.
 pub async fn list_users(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
-    let rows: Vec<(String, bool, bool, bool)> =
-        sqlx::query_as("SELECT username, is_admin, disabled, totp_secret IS NOT NULL FROM users ORDER BY username")
-            .fetch_all(&app.db)
-            .await?;
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        username: String,
+        is_admin: bool,
+        disabled: bool,
+        totp: bool,
+        display_name: String,
+        color: String,
+        avatar: Option<Uuid>,
+        email: Option<String>,
+        created: i64,
+        passkeys: i64,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT username, is_admin, disabled, totp_secret IS NOT NULL AS totp, display_name, color, avatar_id AS avatar, email,
+                (extract(epoch FROM created_at) * 1000)::bigint AS created, (SELECT count(*) FROM passkeys p WHERE p.user_id = users.id) AS passkeys
+         FROM users ORDER BY username",
+    )
+    .fetch_all(&app.db)
+    .await?;
     Ok(Json(rows
         .into_iter()
-        .filter(|r| u.is_admin || !r.2)
-        .map(|(username, is_admin, disabled, totp)| {
+        .filter(|r| u.is_admin || !r.disabled)
+        .map(|r| {
             if u.is_admin {
-                json!({ "username": username, "is_admin": is_admin, "disabled": disabled, "totp": totp })
+                json!({ "username": r.username, "is_admin": r.is_admin, "disabled": r.disabled, "totp": r.totp, "display_name": r.display_name,
+                        "color": r.color, "avatar": r.avatar, "email": r.email, "created": r.created, "passkeys": r.passkeys })
             } else {
-                json!({ "username": username })
+                json!({ "username": r.username })
             }
         })
         .collect()))
@@ -518,11 +541,16 @@ pub async fn list_users(State(app): State<App>, Auth(u): Auth) -> AppResult<Json
 pub struct NewUserReq {
     username: String,
     password: String,
+    #[serde(default)]
+    display_name: String,
 }
 
 pub async fn add_user(State(app): State<App>, Auth(u): Auth, Json(r): Json<NewUserReq>) -> AppResult<Json<Value>> {
     admin(&u)?;
-    create_user(&app, &r.username.trim().to_lowercase(), Some(r.password), false).await?;
+    let username = r.username.trim().to_lowercase();
+    let name = crate::profile::display_name(&r.display_name)?;
+    create_user(&app, &username, Some(r.password), false).await?;
+    sqlx::query("UPDATE users SET display_name = $2 WHERE username = $1").bind(&username).bind(name).execute(&app.db).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -530,18 +558,25 @@ pub async fn add_user(State(app): State<App>, Auth(u): Auth, Json(r): Json<NewUs
 pub struct EditUserReq {
     password: Option<String>,
     disabled: Option<bool>,
+    is_admin: Option<bool>,
+    display_name: Option<String>,
     #[serde(default)]
     reset_2fa: bool,
 }
 
-/// An admin helping someone else: new password, 2FA off, account off. Their sessions end.
+/// An admin helping someone else: name, role, new password, 2FA off, account off. Anything about getting in ends
+/// their sessions.
 pub async fn edit_user(State(app): State<App>, Auth(u): Auth, Path(name): Path<String>, Json(r): Json<EditUserReq>) -> AppResult<Json<Value>> {
     admin(&u)?;
     let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM users WHERE username = $1").bind(&name).fetch_optional(&app.db).await?.ok_or_else(not_found)?;
     if id == u.id {
         return Err(bad("not_yourself"));
     }
+    let shown = r.display_name.as_deref().map(crate::profile::display_name).transpose()?;
+    let sign_out = r.password.is_some() || r.reset_2fa || r.disabled == Some(true);
     let changed = [
+        shown.map(|_| "name"),
+        r.is_admin.map(|a| if a { "made admin" } else { "no longer admin" }),
         r.password.is_some().then_some("new password"),
         r.reset_2fa.then_some("2FA turned off"),
         r.disabled.map(|d| if d { "deactivated" } else { "activated" }),
@@ -560,8 +595,18 @@ pub async fn edit_user(State(app): State<App>, Auth(u): Auth, Path(name): Path<S
     if let Some(disabled) = r.disabled {
         sqlx::query("UPDATE users SET disabled = $2 WHERE id = $1").bind(id).bind(disabled).execute(&app.db).await?;
     }
-    sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&app.db).await?;
-    sqlx::query("DELETE FROM app_passwords WHERE user_id = $1").bind(id).execute(&app.db).await?;
+    if shown.is_some() || r.is_admin.is_some() {
+        sqlx::query("UPDATE users SET display_name = COALESCE($2, display_name), is_admin = COALESCE($3, is_admin) WHERE id = $1")
+            .bind(id)
+            .bind(shown)
+            .bind(r.is_admin)
+            .execute(&app.db)
+            .await?;
+    }
+    if sign_out {
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&app.db).await?;
+        sqlx::query("DELETE FROM app_passwords WHERE user_id = $1").bind(id).execute(&app.db).await?;
+    }
     crate::audit::log(&app.db, "user_updated", &name, &changed.into_iter().flatten().collect::<Vec<_>>().join(", ")).await;
     Ok(Json(json!({ "ok": true })))
 }

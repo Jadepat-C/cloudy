@@ -45,7 +45,7 @@ Copies the files a person **owns** into `Google Drive` in their folder. The Driv
 1. Make a project and enable the **Google Drive API**.
 2. Set up the OAuth consent screen (External), and add each person who will import as a **test user**.
 3. Make credentials → **OAuth client ID** → *Web application*, with the redirect address shown under
-   Account → Import from Google Drive.
+   Profile → Import.
 4. Paste the client ID and secret there.
 
 Then each person presses **Sign in to Google and import**. Google warns that the app is unverified; that is your own.

@@ -112,7 +112,7 @@ function Ask({ q }: { q: Question }) {
           <button type="button" className="btn" onClick={() => answer(null)}>
             Cancel
           </button>
-          <button className={`btn-primary ${q.danger ? '!bg-danger dark:!text-black' : ''}`} data-autofocus={q.value === undefined && !q.danger ? true : undefined}>
+          <button className={`btn-primary ${q.danger ? '!bg-danger !text-[light-dark(white,black)]' : ''}`} data-autofocus={q.value === undefined && !q.danger ? true : undefined}>
             {q.action}
           </button>
         </div>

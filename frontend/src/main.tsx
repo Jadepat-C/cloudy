@@ -1,8 +1,10 @@
-import { Bell, ChevronDown, Clock, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, Star, Tag, Trash2, UserCog, Users, type LucideIcon, Video } from 'lucide-react'
+import { Bell, ChevronDown, Clock, Ellipsis, Files as FilesIcon, Image, Lock, LogOut, NotebookPen, Search as SearchIcon, ShieldCheck, Star, Tag, Trash2, UserCog, Users, type LucideIcon, Video } from 'lucide-react'
 import { Fragment, lazy, StrictMode, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Account } from './Account'
-import { api, codeText, fail, features, hashFor, type Me, type Shared, type SignInOptions } from './api'
+import { Admin } from './Admin'
+import { Profile } from './Profile'
+import { Avatar, shownName } from './Avatar'
+import { api, codeText, fail, features, hashFor, type Me, type Shared, type SignInOptions, applyTheme } from './api'
 import { ignoreStrayFiles, MOVED, useDrop, useDropItems } from './dnd'
 import { Editor } from './Editor'
 import { Inbox, type Notifications } from './Inbox'
@@ -88,6 +90,7 @@ function App() {
       features.office = me.office
       features.videoConvert = me.video_convert
       setMe(me)
+      applyTheme(me.theme)
       setState('in')
     } catch {
       const s = await api<SignInOptions>('/setup').catch(() => null)
@@ -138,6 +141,8 @@ function App() {
   if (state === 'loading') return null
   if (state !== 'in' || !me) return <SignIn setup={state === 'setup'} options={options} invite={page === 'invite' ? (rest[0] ?? '') : ''} failed={page === 'sso' ? codeText(rest[0] ?? '') : ''} onDone={refresh} />
 
+  // the page these were on before Profile and Admin
+  if (page === 'account') location.hash = ['people', 'server', 'log'].includes(rest[0] ?? '') ? '#/admin' : `#/profile/${rest[0] === 'apps' ? 'devices' : (rest[0] ?? '')}`
   if (page === 'files' && rest[0] === 'Private.encrypted') location.hash = '#/private'
   if (page === 'edit') return <Editor node={rest[0] ?? ''} />
   if (page === 'pdf')
@@ -179,13 +184,14 @@ function App() {
           </a>
           <Menu
             label="Your account"
-            className="flex size-8 cursor-pointer items-center justify-center rounded-full bg-accent text-sm font-semibold text-white"
+            className="flex size-8 cursor-pointer items-center justify-center rounded-full"
             items={[
-              { label: 'Account and settings', icon: UserCog, href: '#/account' },
+              { label: `${shownName(me)}: profile`, icon: UserCog, href: '#/profile' },
+              me.is_admin && { label: 'Admin', icon: ShieldCheck, href: '#/admin' },
               { label: 'Sign out', icon: LogOut, onSelect: signOut },
             ]}
           >
-            {me.username.slice(0, 2).toUpperCase()}
+            <Avatar person={me} size={32} />
           </Menu>
         </div>
       </header>
@@ -224,8 +230,10 @@ function App() {
         <Inbox onRead={read} />
       ) : page === 'trash' ? (
         <Trash />
-      ) : page === 'account' || page === 'sso' ? (
-        <Account me={me} refresh={refresh} section={page === 'sso' ? (rest[0] === 'import_started' ? 'apps' : 'security') : (rest[0] ?? '')} notice={page === 'sso' ? codeText(rest[0] ?? '') : ''} />
+      ) : page === 'profile' || page === 'sso' ? (
+        <Profile me={me} refresh={refresh} section={page === 'sso' ? (rest[0] === 'import_started' ? 'import' : 'security') : (rest[0] ?? '')} notice={page === 'sso' ? codeText(rest[0] ?? '') : ''} />
+      ) : page === 'admin' && me.is_admin ? (
+        <Admin me={me} section={rest[0] ?? ''} />
       ) : page === 'shared' ? (
         <Items title="Shared with me" url="/shared" empty="Nothing has been shared with you." />
       ) : page === 'favourites' ? (

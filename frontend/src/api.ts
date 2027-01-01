@@ -27,6 +27,8 @@ const messages: Record<string, string> = {
   totp_invalid: 'That code is not valid.',
   too_many_attempts: 'Too many attempts. Try again in a few minutes.',
   bad_setup_code: 'Wrong setup code.',
+  bad_display_name: 'Display names are up to 64 characters on one line.',
+  bad_picture: 'That picture could not be used. Try another one.',
   bad_username: 'Usernames are 2 to 32 characters: a-z, 0-9, dot, dash, underscore.',
   password_length: 'Passwords need at least 8 characters.',
   wrong_password: 'Wrong password.',
@@ -66,7 +68,7 @@ const messages: Record<string, string> = {
   sso_trust_multitenant: "This provider serves many organisations, so its addresses can't be trusted.",
   sso_off: 'That way of signing in is switched off.',
   sso_failed: 'Signing in did not work. Try again.',
-  no_account: 'There is no account for you here. Ask for an invite, or connect the provider from your Account page.',
+  no_account: 'There is no account for you here. Ask for an invite, or connect the provider from Profile → Security.',
   account_disabled: 'This account is deactivated.',
   email_unverified: 'The provider did not confirm your email address.',
   domain_not_allowed: "Your email domain isn't allowed here.",
@@ -92,7 +94,16 @@ export type Perm = 'read' | 'download' | 'comment' | 'write' | 'manage' | 'share
 export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null; changed?: number }
 export type Trashed = { id: string; path: string; name: string; is_dir: boolean; size: number; deleted: number; purge: boolean }
 export type Version = { id: string; size: number; created: number }
-export type Me = { username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean; has_password: boolean; password_login: boolean; passkey_login: boolean; totp_allowed: boolean }
+export type Me = { display_name: string; color: string; theme: Theme; avatar: string | null; username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean; has_password: boolean; password_login: boolean; passkey_login: boolean; totp_allowed: boolean }
+export type Theme = 'system' | 'light' | 'dark'
+/** Follows the account; remembered here so the next visit doesn't flash the other one. */
+export function applyTheme(theme: Theme) {
+  localStorage.setItem('theme', theme)
+  if (theme === 'system') delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = theme
+}
+applyTheme((localStorage.getItem('theme') as Theme | null) ?? 'system')
+
 export type SignInOptions = { needed: boolean; signup: boolean; password: boolean; passkeys: boolean; invites: boolean; providers: { id: string; label: string }[] }
 
 /** What this server can do; set once someone is signed in. */

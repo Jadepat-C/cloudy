@@ -25,7 +25,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use crate::{activity, auth, dav, error::AppResult, files, index, inbox, gdrive, notes, office, private, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
+use crate::{activity, auth, dav, error::AppResult, files, index, inbox, gdrive, notes, office, private, profile, passkey, public, share, signin, sso, library::Library, storage::{FILES, Root, TMP}, throttle::Limiter, webhook};
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct Config {
@@ -434,6 +434,9 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
         .route("/me/2fa/enable", post(auth::totp_enable))
         .route("/me/2fa/disable", post(auth::totp_disable))
         .route("/users", get(auth::list_users))
+        .route("/me/profile", post(profile::save))
+        .route("/me/avatar", axum::routing::put(profile::set_picture).delete(profile::remove_picture).layer(DefaultBodyLimit::max(profile::MAX_PICTURE)))
+        .route("/avatars/{id}", get(profile::picture))
         .route("/admin/users", post(auth::add_user))
         .route("/admin/users/{name}", post(auth::edit_user))
         .route("/admin/audit", get(crate::audit::list))

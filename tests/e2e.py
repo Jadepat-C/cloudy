@@ -1375,6 +1375,26 @@ try:
     check("admin adds a user", req("POST", "/api/admin/users", {"username": "bob", "password": "password-2"}, alice)[0] == 200)
     bob = session("/api/login", {"username": "bob", "password": "password-2"})
     check("non-admin can't add users", req("POST", "/api/admin/users", {"username": "eve", "password": "password-3"}, bob)[0] == 403)
+    me = lambda who: json.loads(req("GET", "/api/me", cookie=who)[1])
+    people = lambda: {p["username"]: p for p in json.loads(req("GET", "/api/users", cookie=alice)[1])}
+    post_as = lambda who, path, body: req("POST", path, body, who)[0]
+    check("a profile is saved", post_as(bob, "/api/me/profile", {"display_name": "  Bob Smith ", "color": "#2f5bd3", "theme": "dark"}) == 200
+          and (me(bob)["display_name"], me(bob)["color"], me(bob)["theme"]) == ("Bob Smith", "#2f5bd3", "dark"))
+    check("a colour is only a colour", post_as(bob, "/api/me/profile", {"color": "red;x:y"}) == 400 and post_as(bob, "/api/me/profile", {"theme": "pink"}) == 400
+          and post_as(bob, "/api/me/profile", {"display_name": "a\nb"}) == 400)
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 100
+    check("a picture is taken", req("PUT", "/api/me/avatar", jpeg, bob)[0] == 200 and me(bob)["avatar"])
+    picture = f"/api/avatars/{me(bob)['avatar']}"
+    s, body, h = req("GET", picture, cookie=alice)
+    check("others signed in see it", s == 200 and body == jpeg and h["content-type"] == "image/jpeg")
+    check("strangers don't", req("GET", picture)[0] == 401)
+    check("only small JPEGs", req("PUT", "/api/me/avatar", b"<svg/>", bob)[0] == 400 and req("PUT", "/api/me/avatar", jpeg * 3000, bob)[0] in (400, 413))
+    check("and removed", req("DELETE", "/api/me/avatar", cookie=bob)[0] == 200 and me(bob)["avatar"] is None and req("GET", picture, cookie=bob)[0] == 404)
+    check("only admins see more than names", list(json.loads(req("GET", "/api/users", cookie=bob)[1])[0]) == ["username"] and people()["bob"]["display_name"] == "Bob Smith")
+    check("a rename by an admin keeps them signed in", post_as(alice, "/api/admin/users/bob", {"display_name": "Robert"}) == 200 and me(bob)["display_name"] == "Robert")
+    check("non-admins can't promote", post_as(bob, "/api/admin/users/alice", {"is_admin": False}) == 403)
+    check("an admin makes and unmakes one", post_as(alice, "/api/admin/users/bob", {"is_admin": True}) == 200 and me(bob)["is_admin"]
+          and post_as(alice, "/api/admin/users/bob", {"is_admin": False}) == 200 and not me(bob)["is_admin"])
     check("usernames can't be paths", req("POST", "/api/admin/users", {"username": "../x", "password": "password-3"}, alice)[0] == 400)
 
     req("POST", "/api/folders", {"path": "docs"}, alice)

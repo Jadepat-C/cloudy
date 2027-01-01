@@ -11,6 +11,7 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 - Files added or edited directly on the server are picked up
 - Sharing with people and groups, your own sharing roles, team folders, public links (view, download, upload or edit; password, expiry, a name), size limits. Moving someone else's file
   into your own folder leaves the original in their trash. Only the owner (or a team folder's managers) can delete from it for good
+- A profile with display name, picture, colour and light or dark theme; an Admin area for users, groups and settings
 - Favourites, coloured tags and a Recent page
 - A folder tree, drag and drop, and a sidebar you can rearrange
 - Locking files and folders against being deleted, moved or renamed, or as view only
@@ -52,7 +53,7 @@ The app listens on `127.0.0.1:8090`. Open your address and enter the setup code 
 - Lost two-factor device and codes: `docker compose run --rm app reset2fa --username <name>`.
 
 ## Connect as a drive (WebDAV)
-Address `https://your.address/dav/`, your username, and an app password made on the Account page.
+Address `https://your.address/dav/`, your username, and an app password made under Profile → Devices.
 
 - Windows' built-in client needs HTTPS and refuses large files (its default limit is about 50 MB, at most 4 GB).
   Use the browser or [rclone](https://rclone.org) for those.

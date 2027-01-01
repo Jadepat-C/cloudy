@@ -1,0 +1,337 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { Bell, Camera, Download, KeyRound, MonitorSmartphone, Trash2, UserRound } from 'lucide-react'
+import { api, applyTheme, errorText, fail, when, type Me, type Theme } from './api'
+import { Avatar, COLORS, shownName } from './Avatar'
+import { GoogleImport } from './GoogleImport'
+import { Connections, Passkeys } from './SignInSettings'
+import { Tabs } from './Tabs'
+import { Card, tell, useAction } from './ui'
+
+const TABS = [
+  { id: 'account', label: 'Account', icon: UserRound },
+  { id: 'security', label: 'Security', icon: KeyRound },
+  { id: 'notifications', label: 'Notifications', icon: Bell },
+  { id: 'devices', label: 'Devices', icon: MonitorSmartphone },
+  { id: 'import', label: 'Import', icon: Download },
+]
+
+export function Profile({ me, refresh, section, notice }: { me: Me; refresh: () => void; section: string; notice: string }) {
+  const at = TABS.find((s) => s.id === section)?.id ?? 'account'
+  return (
+    <div className="min-h-0 flex-1 overflow-auto">
+      <div className="mx-auto max-w-2xl space-y-4 pb-4">
+        <h1 className="px-1 pt-1 text-xl font-semibold">Profile</h1>
+        <Tabs tabs={TABS} at={at} base="profile" label="Profile" />
+        {notice && (
+          <p className="sheet p-4 text-sm" role="status">
+            {notice}
+          </p>
+        )}
+        {at === 'account' && <AccountTab me={me} refresh={refresh} />}
+        {at === 'security' && (
+          <>
+            {me.password_login && <Password me={me} refresh={refresh} />}
+            {me.passkey_login && <Passkeys hasPassword={me.has_password} />}
+            {(me.totp || me.totp_allowed) && me.password_login && <TwoFactor me={me} refresh={refresh} />}
+            <Connections />
+          </>
+        )}
+        {at === 'notifications' && <Email me={me} refresh={refresh} />}
+        {at === 'devices' && <Devices me={me} />}
+        {at === 'import' && <GoogleImport admin={me.is_admin} />}
+      </div>
+    </div>
+  )
+}
+
+/** The middle of the picture as a small square JPEG, which also leaves behind where and with what it was taken. */
+async function square(file: File) {
+  const image = await createImageBitmap(file)
+  const side = Math.min(image.width, image.height)
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 256
+  const draw = canvas.getContext('2d')!
+  draw.fillStyle = '#fff'
+  draw.fillRect(0, 0, 256, 256)
+  draw.imageSmoothingQuality = 'high'
+  draw.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 256, 256)
+  return new Promise<Blob>((done, no) => canvas.toBlob((b) => (b ? done(b) : no(new Error('no picture'))), 'image/jpeg', 0.85))
+}
+
+function AccountTab({ me, refresh }: { me: Me; refresh: () => void }) {
+  const [name, setName] = useState(me.display_name)
+  const [color, setColor] = useState(me.color)
+  const [over, setOver] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const { message, run } = useAction()
+
+  const upload = async (file?: File) => {
+    if (!file) return
+    try {
+      const picture = await square(file)
+      const res = await fetch('/api/me/avatar', { method: 'PUT', body: picture })
+      if (!res.ok) throw new Error()
+      refresh()
+      tell('Picture saved.')
+    } catch {
+      tell('That picture could not be used. Try a JPEG or PNG.', { bad: true })
+    }
+  }
+  const remove = async () => {
+    try {
+      await api('/me/avatar', undefined, 'DELETE')
+      refresh()
+    } catch (e) {
+      tell(errorText(e), { bad: true })
+    }
+  }
+  const save = (e: FormEvent) => {
+    e.preventDefault()
+    run(async () => {
+      await api('/me/profile', { display_name: name, color })
+      refresh()
+      return 'Saved.'
+    })
+  }
+  const theme = async (theme: Theme) => {
+    applyTheme(theme)
+    try {
+      await api('/me/profile', { theme })
+      refresh()
+    } catch (e) {
+      tell(errorText(e), { bad: true })
+    }
+  }
+  const person = { username: me.username, display_name: name, color, avatar: me.avatar }
+  return (
+    <form className="sheet space-y-4 p-5" onSubmit={save}>
+      <div className="flex items-center gap-4">
+        <button
+          type="button"
+          aria-label="Change picture"
+          title="Change picture"
+          className={`group relative shrink-0 cursor-pointer rounded-full ${over ? 'ring-2 ring-accent ring-offset-2' : ''}`}
+          onClick={() => input.current?.click()}
+          onDragOver={(e) => (e.preventDefault(), setOver(true))}
+          onDragLeave={() => setOver(false)}
+          onDrop={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setOver(false)
+            void upload(e.dataTransfer.files[0])
+          }}
+        >
+          <Avatar person={person} size={72} />
+          <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/45 text-white opacity-0 group-hover:opacity-100">
+            <Camera size={22} aria-hidden />
+          </span>
+        </button>
+        <div className="min-w-0 space-y-1.5">
+          <div className="truncate font-medium">{shownName(person)}</div>
+          <div className="truncate text-sm text-muted">@{me.username}</div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn" onClick={() => input.current?.click()}>
+              <Camera size={14} aria-hidden /> {me.avatar ? 'Change picture' : 'Upload picture'}
+            </button>
+            {me.avatar && (
+              <button type="button" className="btn" onClick={remove}>
+                <Trash2 size={14} aria-hidden /> Remove
+              </button>
+            )}
+          </div>
+        </div>
+        <input
+          ref={input}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          hidden
+          onChange={(e) => {
+            void upload(e.target.files?.[0])
+            e.target.value = ''
+          }}
+        />
+      </div>
+      <label className="block space-y-1 text-sm">
+        <span className="font-medium">Display name</span>
+        <input className="field" value={name} maxLength={64} placeholder={me.username} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <fieldset className="space-y-1.5 text-sm">
+        <legend className="font-medium">Colour</legend>
+        <div className="flex flex-wrap gap-2">
+          {COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              aria-label={`Colour ${c}`}
+              aria-pressed={color === c}
+              className={`size-7 cursor-pointer rounded-full ${color === c ? 'ring-2 ring-ink ring-offset-2 ring-offset-paper' : ''}`}
+              style={{ background: c }}
+              onClick={() => setColor(c)}
+            />
+          ))}
+        </div>
+      </fieldset>
+      <label className="block space-y-1 text-sm">
+        <span className="font-medium">Theme</span>
+        <select className="field" value={me.theme} onChange={(e) => void theme(e.target.value as Theme)}>
+          <option value="system">Same as this device</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <button className="btn-primary">Save</button>
+      {message && <p className="text-sm">{message}</p>}
+    </form>
+  )
+}
+
+function Password({ me, refresh }: { me: Me; refresh: () => void }) {
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const { message, run } = useAction()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    run(async () => {
+      await api('/me/password', { current, new: next })
+      setCurrent('')
+      setNext('')
+      refresh()
+      return 'Password changed. Other devices were signed out.'
+    })
+  }
+  return (
+    <Card title="Password">
+      <form className="space-y-3" onSubmit={submit}>
+        {me.has_password && <input className="field" type="password" placeholder="Current password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} required />}
+        <input className="field" type="password" placeholder="New password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} required />
+        <button className="btn">{me.has_password ? 'Change password' : 'Set a password'}</button>
+      </form>
+      {message && <p className="text-sm">{message}</p>}
+    </Card>
+  )
+}
+
+function TwoFactor({ me, refresh }: { me: Me; refresh: () => void }) {
+  const [setup, setSetup] = useState<{ secret: string; url: string; qr: string } | null>(null)
+  const [recovery, setRecovery] = useState<string[]>([])
+  const [value, setValue] = useState('')
+  const { message, run } = useAction()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    run(async () => {
+      if (me.totp) await api('/me/2fa/disable', { password: value })
+      else setRecovery((await api<{ recovery: string[] }>('/me/2fa/enable', { code: value })).recovery)
+      setValue('')
+      setSetup(null)
+      refresh()
+      return me.totp ? 'Two-factor sign-in is off.' : 'Two-factor sign-in is on.'
+    })
+  }
+  return (
+    <Card title={`Two-factor sign-in: ${me.totp ? 'on' : 'off'}`}>
+      {!me.totp && !setup && (
+        <button className="btn" onClick={() => run(async () => (setSetup(await api('/me/2fa/setup', {})), ''))}>
+          Set up
+        </button>
+      )}
+      {!me.totp && setup && (
+        <>
+          <p className="text-sm">Scan this with your authenticator app, then enter the code it shows.</p>
+          <img className="rounded bg-white p-2" width={200} height={200} alt="QR code" src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qr)}`} />
+          <p className="text-sm break-all">
+            Or add this key: <code>{setup.secret}</code> (<a className="underline" href={setup.url}>open the app</a>)
+          </p>
+        </>
+      )}
+      {recovery.length > 0 && (
+        <div className="rounded-md bg-paper-2 p-3 text-sm">
+          <p className="mb-1">Recovery codes, each works once if you lose your phone. Save them now, they aren't shown again:</p>
+          <pre>{recovery.join('\n')}</pre>
+        </div>
+      )}
+      {(me.totp || setup) && (
+        <form className="space-y-3" onSubmit={submit}>
+          {(!me.totp || me.has_password) && <input className="field" type={me.totp ? 'password' : 'text'} placeholder={me.totp ? 'Your password' : '6-digit code'} value={value} onChange={(e) => setValue(e.target.value)} required />}
+          <button className="btn">{me.totp ? 'Turn off' : 'Turn on'}</button>
+        </form>
+      )}
+      {message && <p className="text-sm">{message}</p>}
+    </Card>
+  )
+}
+
+type AppPassword = { id: string; name: string; created: number; used: number | null }
+
+function Email({ me, refresh }: { me: Me; refresh: () => void }) {
+  const [email, setEmail] = useState(me.email ?? '')
+  const [notify, setNotify] = useState(me.notify_email)
+  const { message, run } = useAction()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    run(async () => {
+      await api('/me/email', { email, notify })
+      refresh()
+      return 'Saved.'
+    })
+  }
+  return (
+    <Card title="Email notifications">
+      <form className="flex flex-col gap-2" onSubmit={submit}>
+        <input className="field" type="email" placeholder="Email address" aria-label="Email address" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} /> Email me when something is shared with me or someone mentions me
+        </label>
+        <button className="btn self-start">Save email</button>
+      </form>
+      {!me.mail && <p className="text-sm text-muted">Sending email isn't set up on this server yet.</p>}
+      {message && <p className="text-sm">{message}</p>}
+    </Card>
+  )
+}
+
+function Devices({ me }: { me: Me }) {
+  const [list, setList] = useState<AppPassword[]>([])
+  const [name, setName] = useState('')
+  const [made, setMade] = useState('')
+  const { message, run } = useAction()
+  const load = useCallback(() => void api<AppPassword[]>('/me/app-passwords').then(setList, fail), [])
+  useEffect(load, [load])
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    run(async () => {
+      setMade((await api<{ password: string }>('/me/app-passwords', { name })).password)
+      setName('')
+      load()
+      return ''
+    })
+  }
+  return (
+    <Card title="Connect as a drive (WebDAV)">
+      <p className="text-sm break-words">
+        Address: <code>{location.origin}/dav/</code> · username: <code>{me.username}</code>. Use an app password from here, one per device, not your account password.
+      </p>
+      <ul className="text-sm">
+        {list.map((p) => (
+          <li key={p.id} className="flex items-center gap-2 border-b border-line py-1.5">
+            <span className="min-w-0 flex-1 truncate">
+              {p.name} <span className="text-muted">{p.used ? `last used ${when(p.used)}` : 'never used'}</span>
+            </span>
+            <button className="btn" onClick={() => run(async () => (await api(`/me/app-passwords/${p.id}`, undefined, 'DELETE'), load(), ''))}>
+              Revoke
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form className="flex gap-2" onSubmit={submit}>
+        <input className="field" placeholder="Device name" value={name} onChange={(e) => setName(e.target.value)} required />
+        <button className="btn whitespace-nowrap">New app password</button>
+      </form>
+      {made && (
+        <p className="rounded-md bg-paper-2 p-2 text-sm break-all">
+          Copy it now, it isn't shown again: <code>{made}</code>
+        </p>
+      )}
+      {message && <p className="text-sm">{message}</p>}
+    </Card>
+  )
+}

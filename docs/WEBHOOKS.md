@@ -1,6 +1,6 @@
 # Webhooks
 
-An administrator adds an address under **Account → Webhooks**. Cloudy then posts a JSON message there for every
+An administrator adds an address under **Admin → Webhooks**. Cloudy then posts a JSON message there for every
 entry in the history of any file that administrator can see (their own, and what is shared with them). Other
 people's private files are never mentioned.
 
