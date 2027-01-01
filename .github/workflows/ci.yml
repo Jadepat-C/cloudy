@@ -25,8 +25,15 @@ jobs:
         working-directory: frontend
       - name: Private folder format
         run: node tests/private-format.mjs
+      # apt on the runners occasionally hangs: give up on a try after five minutes and start again
       - name: Tools the tests use
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg btrfs-progs
+        timeout-minutes: 20
+        run: |
+          for try in 1 2 3; do
+            sudo timeout 300 sh -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg btrfs-progs' && exit 0
+            sudo dpkg --configure -a || true
+          done
+          exit 1
       # versions rely on reflinks, which the runner's own filesystem doesn't have
       - name: A btrfs disk for the build folder
         run: |
