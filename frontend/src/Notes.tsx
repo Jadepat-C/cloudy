@@ -1,6 +1,8 @@
 import MarkdownIt from 'markdown-it'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, FolderOpen, NotebookPen, Plus } from 'lucide-react'
+import { MOVED, useDrop } from './dnd'
+import { addUploads, picked, useUploaded } from './uploads'
+import { ChevronLeft, FolderOpen, NotebookPen, Plus, Upload } from 'lucide-react'
 import { api, day, errorText, fail, hashFor, type Found } from './api'
 import { ask, Empty, tell } from './ui'
 
@@ -11,20 +13,43 @@ export function Notes({ id }: { id: string }) {
   const [list, setList] = useState<Found[] | null>(null)
   const load = useCallback(() => void api<Found[]>('/notes').then(setList, fail), [])
   useEffect(load, [load, id])
+  useUploaded(load)
+  useEffect(() => {
+    addEventListener(MOVED, load)
+    return () => removeEventListener(MOVED, load)
+  }, [load])
+  const drop = useDrop(null, 'Notes', 'Notes')
+  const input = useRef<HTMLInputElement>(null)
   const create = async () => {
     const name = (await ask('New note', { label: 'Name of the note', action: 'Create' }))?.trim()
     if (name) api<{ id: string }>('/notes', { name }).then((r) => (location.hash = `#/notes/${r.id}`), fail)
   }
   return (
-    <div className="flex min-h-0 flex-1 gap-3">
+    <div className={`flex min-h-0 flex-1 gap-3 ${drop.over ? 'rounded-md outline-2 outline-accent' : ''}`} {...drop.handlers}>
       <aside className={`${id ? 'hidden md:flex' : 'flex'} sheet w-full shrink-0 flex-col md:w-64`}>
         <button className="btn-primary m-2" onClick={create}>
           <Plus size={16} /> New note
         </button>
+        <button className="btn mx-2 mb-2" onClick={() => input.current?.click()}>
+          <Upload size={16} /> Upload notes
+        </button>
+        <input
+          ref={input}
+          type="file"
+          multiple
+          hidden
+          accept=".md"
+          onChange={(e) => {
+            const files = e.target.files ?? []
+            if (files.length) tell('Uploading to your Notes folder.')
+            addUploads(picked(files), null, 'Notes')
+            e.target.value = ''
+          }}
+        />
         <ul className="min-h-0 flex-1 overflow-auto">
           {list?.length === 0 && (
             <Empty icon={NotebookPen} title="No notes yet.">
-              Any .md file shows up here.
+              This page shows only the .md files in your Notes folder.
             </Empty>
           )}
           {list?.map((n) => (

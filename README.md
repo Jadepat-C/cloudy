@@ -22,7 +22,7 @@ Early development: not ready for real data. Plan: [docs/REQUIREMENTS.md](docs/RE
 - [Search by name and by content](docs/SEARCH.md), including text in scans and photos (OCR), Thai included
 - [Editing documents, spreadsheets and presentations together](docs/OFFICE.md) with OnlyOffice (optional)
 - Activity history per file, notifications in the app and by email
-- Notes (Markdown files)
+- Notes (Markdown files in your Notes folder)
 - PDF editing in OnlyOffice (text, pages, comments, stamps, signatures, forms, redaction); without it, basic tools to fill forms, add text, highlight and sign. Join and extract pages either way. The free OnlyOffice can't edit on phones and tablets, so PDFs use the basic tools there
 - An optional [private folder](docs/PRIVATE-FOLDER.md), encrypted in the browser
 - [Webhooks](docs/WEBHOOKS.md)

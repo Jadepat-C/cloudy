@@ -656,6 +656,9 @@ def notes(alice):
     check("a change elsewhere is not overwritten", r.get("conflict") and open(f"{home}/Notes/Shopping.md").read() == "changed in a shell"
           and open(f"{home}/Notes/{r['name']}").read() == "typed meanwhile", str(r))
     check("listed", wait(lambda: {n["name"] for n in get(nina, "/api/notes")[1]} >= {"Shopping.md", r["name"]}))
+    upload(nina, "elsewhere.md", b"not a note"); post(nina, "/api/folders", {"path": "Notes/sub"}); upload(nina, "Notes/sub/deep.md", b"x")
+    names = {n["name"] for n in get(nina, "/api/notes")[1]}
+    check("only the Notes folder is listed, subfolders too", "deep.md" in names and "elsewhere.md" not in names, str(names))
     check("not for others", get(reader, f"/api/notes/{nid}")[0] == 404 and get(reader, "/api/notes")[1] == [])
     post(nina, f"/api/nodes/{nid}/shares", {"user": "nread", "perms": ["read", "download"]})
     check("read-only share reads but can't save", note(reader)["writable"] is False and put(reader, "x", note(reader)["rev"])[0] == 403)

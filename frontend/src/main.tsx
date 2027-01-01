@@ -115,6 +115,7 @@ function App() {
   const top = useDrop(null, '', 'My files')
   const photos = useDrop(null, 'Photos', 'Photos')
   const videos = useDrop(null, 'Videos', 'Videos')
+  const notes = useDrop(null, 'Notes', 'Notes')
   const bin = useDropItems((root, nodes) => {
     // the folder being looked at may be the one that goes
     for (const n of nodes) {
@@ -192,7 +193,7 @@ function App() {
         <nav className="hidden w-56 shrink-0 flex-col gap-0.5 overflow-y-auto p-3 md:flex" aria-label="Places">
           {places.map((p) => {
             const link = <PlaceLink place={p} on={here(p)} className={`flex shrink-0 items-center gap-3 rounded-md px-3 py-2 text-sm ${here(p) ? 'bg-paper font-semibold text-accent shadow' : 'hover:bg-paper/60'}`} />
-            const drop = p.name === 'files' ? top : p.name === 'photos' ? photos : p.name === 'videos' ? videos : p.name === 'trash' ? bin : p.name === 'favourites' ? star : null
+            const drop = p.name === 'files' ? top : p.name === 'photos' ? photos : p.name === 'videos' ? videos : p.name === 'notes' ? notes : p.name === 'trash' ? bin : p.name === 'favourites' ? star : null
             return (
               <Fragment key={p.name}>
                 <MenuEntry name={p.name} names={places.map((x) => x.name)} place={place} drop={drop}>

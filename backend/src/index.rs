@@ -582,13 +582,13 @@ pub async fn start_convert(State(app): State<App>, Auth(u): Auth, Path(node): Pa
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Every Markdown file this person can open, the latest first.
+/// The Markdown files in the person's own Notes folder, the latest first.
 pub async fn notes(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     let sql = format!(
         "SELECT n.id, n.path, n.parent, n.name, n.is_dir, n.size, n.ino, n.mtime_ns, n.btime_ns, false AS thumb, NULL::text AS body
          FROM nodes n WHERE {VISIBLE} AND NOT n.is_dir AND lower(n.name) LIKE '%.md' ORDER BY n.mtime_ns DESC LIMIT 500"
     );
-    let rows: Vec<Found> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(readable(&app, &u).await?).fetch_all(&app.db).await?;
+    let rows: Vec<Found> = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(vec![format!("{}/Notes", u.username)]).fetch_all(&app.db).await?;
     let mut out = Vec::new();
     for f in rows {
         if let Some(v) = show(&app, &u, &f.node, false).await?.filter(|v| v["download"] == true) {
