@@ -38,12 +38,13 @@ export function Connections() {
 }
 
 type Provider = { id: string; enabled: boolean; issuer: string; client_id: string; label: string; allowed_domains: string[]; trust_email: boolean; has_secret: boolean }
-type Settings = { password: boolean; passkeys: boolean; totp: boolean; invites: boolean; open_signup: boolean; providers: Provider[]; redirect_uri: string }
+type Settings = { password: boolean; passkeys: boolean; totp: boolean; invites: boolean; open_signup: boolean; own_email: boolean; providers: Provider[]; redirect_uri: string }
 
 const SWITCHES = [
   ['password', 'Sign in with a password', 'A username or email and a password.'],
   ['passkeys', 'Sign in with a passkey', 'Fingerprint, face or device PIN, without typing a password.'],
   ['totp', 'Let people add two-factor sign-in', 'A code from an authenticator app after the password.'],
+  ['own_email', 'Let people set their own email address', 'They can sign in with it once they open the confirmation link sent there. Off: only an admin sets addresses, under Users.'],
   ['invites', 'Invite links', 'A link you make lets one person create their account.'],
   ['open_signup', 'Anyone who can reach the site may create an account', 'Leave this off unless the site is only reachable by people you trust.'],
 ] as const

@@ -27,7 +27,7 @@ the provider.
 ## Email addresses
 An address counts for signing in, password links and matching a provider once it is **confirmed**: an administrator
 saved it, or the person opened the link Cloudy emailed to it. After upgrading, administrators' addresses are already
-confirmed; others confirm under Profile → Notifications, or an administrator saves theirs under Admin → Users → Edit.
+confirmed; others confirm under Profile → Account, or an administrator saves theirs under Admin → Users → Edit.
 
 ## Forgotten passwords
 With email set up (Admin → Email), **Forgot password?** on the sign-in page sends a link that works once, for an hour.

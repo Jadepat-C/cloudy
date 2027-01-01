@@ -72,9 +72,11 @@ const messages: Record<string, string> = {
   sign_in_again: 'For your safety, sign out and in again first, then retry.',
   totp_off: 'Two-factor sign-in is switched off on this server.',
   invites_off: 'Invites are switched off.',
+  email_by_admin: 'Only an admin can change your email address here.',
   sso_issuer_https: 'The provider address must start with https://',
   sso_incomplete: 'Fill in the address, client ID and secret.',
   sso_unreachable: "The sign-in provider can't be reached.",
+  sso_bad_issuer: "No sign-in provider answers at that issuer address. Check it: Google's is https://accounts.google.com.",
   sso_trust_multitenant: "This provider serves many organisations, so its addresses can't be trusted.",
   sso_off: 'That way of signing in is switched off.',
   sso_failed: 'Signing in did not work. Try again.',
@@ -104,7 +106,7 @@ export type Perm = 'read' | 'download' | 'comment' | 'write' | 'manage' | 'share
 export type Shared = Node & { root: string | null; perms: Perm[]; owner?: string | null; changed?: number }
 export type Trashed = { id: string; path: string; name: string; is_dir: boolean; size: number; deleted: number; purge: boolean }
 export type Version = { id: string; size: number; created: number }
-export type Me = { email_verified: boolean; must_change: boolean; display_name: string; color: string; theme: Theme; avatar: string | null; username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean; has_password: boolean; password_login: boolean; passkey_login: boolean; totp_allowed: boolean }
+export type Me = { email_verified: boolean; must_change: boolean; display_name: string; color: string; theme: Theme; avatar: string | null; username: string; is_admin: boolean; totp: boolean; email: string | null; notify_email: boolean; office: boolean; mail: boolean; video_convert: boolean; has_password: boolean; password_login: boolean; passkey_login: boolean; totp_allowed: boolean; own_email: boolean }
 export type Theme = 'system' | 'light' | 'dark'
 /** Follows the account; remembered here so the next visit doesn't flash the other one. */
 export function applyTheme(theme: Theme) {

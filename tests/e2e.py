@@ -658,6 +658,21 @@ def accounts(alice):
           and open(f"{data}/files/mira/Files from nils/old.txt").read() == "thrown away")
     check("the name can be used again", admin_post("", {"username": "nils", "password": "password-nils2"})[0] == 200)
 
+def own_email(alice):
+    """An admin may keep email addresses to themselves."""
+    una = person(alice, "una")
+    mail = lambda who, address: post(who, "/api/me/email", {"email": address, "notify": False})
+    check("people may set their own address", mail(una, "una@example.test")[0] == 200 and get(una, "/api/me")[1]["own_email"])
+    check("only an admin switches that off", post(una, "/api/admin/signin", {"own_email": False})[0] == 403
+          and post(alice, "/api/admin/signin", {"own_email": False})[0] == 200)
+    check("then it can't be changed", mail(una, "other@example.test")[0] == 400 and get(una, "/api/me")[1]["email"] == "una@example.test"
+          and not get(una, "/api/me")[1]["own_email"])
+    check("notifications can still be switched", post(una, "/api/me/email", {"email": "una@example.test", "notify": True})[0] == 200)
+    check("an admin still sets it", post(alice, "/api/admin/users/una", {"email": "una2@example.test"})[0] == 200
+          and get(una, "/api/me")[1]["email"] == "una2@example.test")
+    post(alice, "/api/admin/signin", {"own_email": True})
+
+
 def devices_and_server(alice):
     """Signed-in browsers and device passwords, emptying the trash, notifications, storage and system."""
     vic = person(alice, "vic")
@@ -1673,6 +1688,7 @@ try:
     find_and_view(alice)
     signing_in(alice)
     accounts(alice)
+    own_email(alice)
     devices_and_server(alice)
     custom_roles(alice)
     webhooks(alice)

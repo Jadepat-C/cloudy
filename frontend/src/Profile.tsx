@@ -30,7 +30,12 @@ export function Profile({ me, refresh, section, notice }: { me: Me; refresh: () 
             {notice}
           </p>
         )}
-        {at === 'account' && <AccountTab me={me} refresh={refresh} />}
+        {at === 'account' && (
+          <>
+            <AccountTab me={me} refresh={refresh} />
+            <EmailAddress me={me} refresh={refresh} />
+          </>
+        )}
         {at === 'security' && (
           <>
             {me.password_login && <Password me={me} refresh={refresh} />}
@@ -39,7 +44,7 @@ export function Profile({ me, refresh, section, notice }: { me: Me; refresh: () 
             <Connections />
           </>
         )}
-        {at === 'notifications' && <Email me={me} refresh={refresh} />}
+        {at === 'notifications' && <EmailNotices me={me} refresh={refresh} />}
         {at === 'devices' && (
           <>
             <SignedIn />
@@ -296,41 +301,69 @@ function TwoFactor({ me, refresh }: { me: Me; refresh: () => void }) {
 
 type AppPassword = { id: string; name: string; created: number; used: number | null }
 
-function Email({ me, refresh }: { me: Me; refresh: () => void }) {
+/** The address one signs in with and gets mail at. An admin may keep the changing of it to themselves. */
+function EmailAddress({ me, refresh }: { me: Me; refresh: () => void }) {
   const [email, setEmail] = useState(me.email ?? '')
-  const [notify, setNotify] = useState(me.notify_email)
   const { message, run } = useAction()
   const submit = (e: FormEvent) => {
     e.preventDefault()
     run(async () => {
-      const r = await api<{ confirm_sent: boolean }>('/me/email', { email, notify })
+      const r = await api<{ confirm_sent: boolean }>('/me/email', { email, notify: me.notify_email })
       refresh()
       return r.confirm_sent ? 'Saved. Open the link we emailed you to confirm the address.' : 'Saved.'
     })
   }
   return (
-    <Card title="Email notifications">
+    <Card title="Email">
       <form className="space-y-4" onSubmit={submit}>
-        <Field label="Email address">
-          <input className="field" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <Field label="Email address" hint={me.own_email ? 'Sign in with it instead of your username, and get notifications there.' : 'Set by an admin. Ask one to change it.'}>
+          <input className="field" type="email" value={email} readOnly={!me.own_email} disabled={!me.own_email} onChange={(e) => setEmail(e.target.value)} />
         </Field>
-        <Switch checked={notify} onChange={setNotify}>
-          Email me when something is shared with me or someone mentions me
-        </Switch>
-        <button className="btn-primary">Save email</button>
+        {me.own_email && <button className="btn-primary">Save email</button>}
       </form>
-      {!me.mail && <p className="text-sm text-muted">Sending email isn't set up on this server yet.</p>}
       {me.email && !me.email_verified && (
         <p className="text-sm text-muted">
           This address isn’t confirmed, so you can’t sign in with it.{' '}
-          {me.mail && (
+          {me.mail ? (
             <button type="button" className="cursor-pointer underline" onClick={() => run(async () => (await api('/me/email/confirm', {}), 'Sent. Open the link in the email.'))}>
               Send the confirmation link
             </button>
+          ) : (
+            'Sending email isn’t set up on this server, so ask an admin to save it for you.'
           )}
         </p>
       )}
       {me.email && me.email_verified && <p className="text-sm text-muted">Confirmed: you can sign in with this address.</p>}
+      {message && <p className="text-sm">{message}</p>}
+    </Card>
+  )
+}
+
+function EmailNotices({ me, refresh }: { me: Me; refresh: () => void }) {
+  const [notify, setNotify] = useState(me.notify_email)
+  const { message, run } = useAction()
+  const change = (on: boolean) => {
+    setNotify(on)
+    run(async () => {
+      await api('/me/email', { email: me.email ?? '', notify: on })
+      refresh()
+      return 'Saved.'
+    })
+  }
+  return (
+    <Card title="Email notifications">
+      <Switch checked={notify} onChange={change}>
+        Email me when something is shared with me or someone mentions me
+      </Switch>
+      {!me.email && (
+        <p className="text-sm text-muted">
+          You have no email address yet.{' '}
+          <a className="underline" href="#/profile/account">
+            Account
+          </a>
+        </p>
+      )}
+      {!me.mail && <p className="text-sm text-muted">Sending email isn't set up on this server yet.</p>}
       {message && <p className="text-sm">{message}</p>}
     </Card>
   )

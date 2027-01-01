@@ -123,6 +123,9 @@ pub async fn set_email(State(app): State<App>, Auth(u): Auth, Json(r): Json<Emai
     let (old, verified): (Option<String>, bool) =
         sqlx::query_as("SELECT email, email_verified FROM users WHERE id = $1").bind(u.id).fetch_one(&app.db).await?;
     let changed = !old.unwrap_or_default().eq_ignore_ascii_case(email);
+    if changed && !u.is_admin && !crate::signin::switches(&app.db).await?.own_email {
+        return Err(crate::error::bad("email_by_admin"));
+    }
     // an admin's word is enough for their own; anyone else proves a new one by the link sent to it
     crate::accounts::set_address(&app, u.id, email, u.is_admin || (verified && !changed)).await?;
     sqlx::query("UPDATE users SET notify_email = $2 WHERE id = $1").bind(u.id).bind(r.notify).execute(&app.db).await?;

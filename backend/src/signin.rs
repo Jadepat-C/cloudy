@@ -21,6 +21,8 @@ pub struct Switches {
     pub totp: bool,
     pub invites: bool,
     pub open_signup: bool,
+    /// Whether people may set or change their own email address, which they can then sign in with.
+    pub own_email: bool,
 }
 
 async fn flag(db: &PgPool, key: &str, unset: bool) -> sqlx::Result<bool> {
@@ -44,6 +46,7 @@ pub async fn switches(db: &PgPool) -> sqlx::Result<Switches> {
         totp: flag(db, "totp", true).await?,
         invites: flag(db, "invites", true).await?,
         open_signup: flag(db, "open_signup", false).await?,
+        own_email: flag(db, "own_email", true).await?,
     })
 }
 
@@ -85,7 +88,7 @@ pub async fn rescue(db: &PgPool) -> sqlx::Result<()> {
 pub async fn get(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>> {
     admin(&u)?;
     let s = switches(&app.db).await?;
-    Ok(Json(json!({ "password": s.password, "passkeys": s.passkeys, "totp": s.totp, "invites": s.invites, "open_signup": s.open_signup,
+    Ok(Json(json!({ "password": s.password, "passkeys": s.passkeys, "totp": s.totp, "invites": s.invites, "open_signup": s.open_signup, "own_email": s.own_email,
                     "providers": sso::view(&app).await?, "redirect_uri": sso::redirect_uri(&app) })))
 }
 
@@ -96,6 +99,7 @@ pub struct Change {
     totp: Option<bool>,
     invites: Option<bool>,
     open_signup: Option<bool>,
+    own_email: Option<bool>,
 }
 
 pub async fn set(State(app): State<App>, Auth(u): Auth, Json(c): Json<Change>) -> AppResult<Json<Value>> {
@@ -107,7 +111,7 @@ pub async fn set(State(app): State<App>, Auth(u): Auth, Json(c): Json<Change>) -
     if !admin_can_sign_in(&app.db, &s, &sso::load(&app.db).await?).await? {
         return Err(bad("would_lock_out"));
     }
-    for (key, value) in [("password_login", c.password), ("passkey_login", c.passkeys), ("totp", c.totp), ("invites", c.invites), ("open_signup", c.open_signup)] {
+    for (key, value) in [("password_login", c.password), ("passkey_login", c.passkeys), ("totp", c.totp), ("invites", c.invites), ("open_signup", c.open_signup), ("own_email", c.own_email)] {
         if let Some(v) = value {
             put(&app.db, key, &v.to_string()).await?;
             crate::audit::log(&app.db, "signin_settings", key, if v { "on" } else { "off" }).await;

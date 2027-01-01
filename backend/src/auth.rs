@@ -383,7 +383,8 @@ pub async fn me(State(app): State<App>, Auth(u): Auth) -> AppResult<Json<Value>>
     Ok(Json(json!({ "email_verified": email_verified, "must_change": must_change, "display_name": display_name, "color": color, "theme": theme, "avatar": avatar,
                     "username": u.username, "is_admin": u.is_admin, "totp": u.totp_on, "email": email, "notify_email": notify,
                     "office": app.office.is_some(), "video_convert": app.cfg.video_convert, "mail": crate::mail::mailer(&app).await?.is_some(),
-                    "has_password": has_password, "password_login": s.password, "passkey_login": s.passkeys, "totp_allowed": s.totp })))
+                    "has_password": has_password, "password_login": s.password, "passkey_login": s.passkeys, "totp_allowed": s.totp,
+                    "own_email": u.is_admin || s.own_email })))
 }
 
 /// Before changing how an account is protected. One without a password must have signed in just now.

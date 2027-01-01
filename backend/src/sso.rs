@@ -657,12 +657,21 @@ pub struct ProviderReq {
     trust_email: bool,
 }
 
+/// Google's downloaded credentials file lists its sign-in and token addresses, which are easy to take for the issuer.
+fn issuer_typed(issuer: &str) -> String {
+    let issuer = issuer.trim();
+    match issuer.strip_prefix("https://accounts.google.com/") {
+        Some(_) => "https://accounts.google.com".into(),
+        None => issuer.into(),
+    }
+}
+
 async fn provider_from(r: ProviderReq, id: String, old: Option<&Provider>) -> AppResult<Provider> {
     let secret = Some(r.client_secret).filter(|x| !x.is_empty()).or_else(|| old.map(|o| o.client_secret.clone())).unwrap_or_default();
     let p = Provider {
         id,
         enabled: r.enabled,
-        issuer: r.issuer.trim().into(),
+        issuer: issuer_typed(&r.issuer),
         client_id: r.client_id.trim().into(),
         client_secret: secret,
         label: r.label.trim().chars().take(40).collect(),
@@ -677,7 +686,7 @@ async fn provider_from(r: ProviderReq, id: String, old: Option<&Provider>) -> Ap
         forget(&p.issuer);
         let d = discover(&p.issuer).await.map_err(|e| {
             tracing::warn!(error = %e, "single sign-on: provider check failed");
-            bad("sso_unreachable")
+            bad("sso_bad_issuer")
         })?;
         if p.trust_email && d.multi_tenant() {
             return Err(bad("sso_trust_multitenant"));
@@ -745,6 +754,13 @@ mod tests {
 
     fn token(v: Value) -> String {
         format!("eyJhbGciOiJSUzI1NiJ9.{}.c2ln", Base64UrlUnpadded::encode_string(v.to_string().as_bytes()))
+    }
+
+    #[test]
+    fn googles_other_addresses_mean_its_issuer() {
+        assert_eq!(super::issuer_typed(" https://accounts.google.com/o/oauth2/auth "), "https://accounts.google.com");
+        assert_eq!(super::issuer_typed("https://accounts.google.com"), "https://accounts.google.com");
+        assert_eq!(super::issuer_typed("https://id.example.com/realms/home"), "https://id.example.com/realms/home");
     }
 
     #[test]

@@ -47,7 +47,7 @@ function Form({ saved, me, reload }: { saved: Settings; me: Me; reload: () => vo
   }
   return (
     <div className="max-w-xl space-y-6">
-      <p className="text-sm text-muted">Cloudy emails people when something is shared with them or they are mentioned. Each person adds their address under Profile → Notifications.</p>
+      <p className="text-sm text-muted">Cloudy emails people when something is shared with them or they are mentioned. Each person’s address is under Profile → Account.</p>
       {saved.from_environment && <p className="sheet p-4 text-sm">Email is currently set by the server’s SMTP_URL. Saving here replaces it.</p>}
       <form className="sheet space-y-4 p-5" onSubmit={save}>
         <Switch checked={f.enabled} onChange={(enabled) => set({ enabled })}>
